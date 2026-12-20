@@ -737,8 +737,9 @@ class Issue6SettingsTests(unittest.TestCase):
         self.assertIn('onchange="markMaxModeDirty()"', settings_markup)
         self.assertIn('oninput="markMaxModeDirty()"', settings_markup)
         self.assertIn('oninput="markRelayServiceDirty()"', settings_markup)
-        self.assertIn('onchange="markAutoCheckinDirty()"', accounts_markup)
-        self.assertIn('oninput="markAutoCheckinDirty()"', accounts_markup)
+        # The sign-in / auto-check-in module was removed from the console.
+        self.assertNotIn('markAutoCheckinDirty()', accounts_markup)
+        self.assertNotIn('id="auto-checkin-toggle"', accounts_markup)
         self.assertIn('onchange="markAccountModelDirty(', accounts_markup)
         self.assertIn('id="account-model-save-btn"', accounts_markup)
         self.assertIn('onclick="saveAccountModelSettings()"', accounts_markup)
@@ -754,7 +755,6 @@ class Issue6SettingsTests(unittest.TestCase):
             "markAutoRouteDirty",
             "markMaxModeDirty",
             "markRelayServiceDirty",
-            "markAutoCheckinDirty",
             "markAccountModelDirty",
         ):
             body = self._extract_js_function(html, name)
@@ -768,7 +768,6 @@ class Issue6SettingsTests(unittest.TestCase):
             "saveAutoRoute",
             "saveMaxMode",
             "saveRelayServiceSettings",
-            "saveAutoCheckin",
             "saveAccountModelSettings",
         ):
             body = self._extract_js_function(html, name)

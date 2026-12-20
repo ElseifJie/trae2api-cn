@@ -2838,3 +2838,43 @@ class UserInfoTests(unittest.TestCase):
         with patch("src.trae_client.httpx.AsyncClient", FakeClient):
             with self.assertRaises(RuntimeError):
                 asyncio.run(trae_client.fetch_user_info("jwt-token"))
+
+    def test_fetch_user_info_accepts_enterprise_console_envelope(self):
+        calls = {}
+
+        class FakeClient:
+            def __init__(self, *a, **k):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                calls.update(url=url, json=json, headers=headers)
+                body = {
+                    "code": 0,
+                    "Data": {
+                        "UserInfo": {"UserID": "u-enterprise-1", "Name": "企业用户"},
+                        "ProductType": 430,
+                        "ProductTypeName": "企业领航套餐",
+                    },
+                }
+                return SimpleNamespace(status_code=200, text="{}", json=lambda: body)
+
+        with patch("src.trae_client.httpx.AsyncClient", FakeClient):
+            result = asyncio.run(
+                trae_client.fetch_user_info(
+                    "jwt-token", host="https://console.enterprise.trae.cn/authorization"
+                )
+            )
+
+        self.assertEqual(result["UserID"], "u-enterprise-1")
+        self.assertEqual(result["ScreenName"], "企业用户")
+        self.assertEqual(result["ProductTypeName"], "企业领航套餐")
+        self.assertEqual(
+            calls["url"],
+            "https://console.enterprise.trae.cn/cloudide/api/v3/trae/GetUserInfo",
+        )

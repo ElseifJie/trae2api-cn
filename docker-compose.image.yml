@@ -1,13 +1,19 @@
 services:
   trae-cn-relay:
-    image: ghcr.io/autumnsentiment/trae2api-cn:latest
+    # 先由 GitHub Actions 或本地构建把包含 v1.1.0 的镜像推到 GHCR，再指定：
+    #   TRAE2API_IMAGE=ghcr.io/<owner>/<repo>:1.1.0 docker compose -f docker-compose.image.yml up -d
+    image: ${TRAE2API_IMAGE:?请设置 TRAE2API_IMAGE，例如 ghcr.io/<owner>/<repo>:1.1.0}
     container_name: trae-cn-relay
     restart: unless-stopped
     env_file:
-      - path: .env
-        required: true
+      - .env
     ports:
-      - "${RELAY_PORT:-8000}:${PORT:-8000}"
+      - "127.0.0.1:${RELAY_PORT:-8000}:${PORT:-8000}"
     volumes:
       - ./.env:/app/.env
       - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

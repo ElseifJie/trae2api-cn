@@ -1704,6 +1704,7 @@ def list_accounts() -> list[dict]:
                 'user_id': rec.get('user_id', aid),
                 'label': rec.get('label', ''),
                 'source': rec.get('source', ''),
+                'host': rec.get('host', ''),
                 'has_token': bool(rec.get('token')),
                 'is_active': aid == _active_account,
                 'is_valid': _record_valid(rec),

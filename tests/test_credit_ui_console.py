@@ -1,4 +1,4 @@
-"""Regression checks for the credit reconciliation indicators in the web console."""
+"""Regression checks for the enterprise credit/allowance dashboard UI."""
 
 from __future__ import annotations
 
@@ -7,23 +7,23 @@ import re
 from src import main
 
 
-def test_console_exposes_credit_calibration_state():
+def test_console_exposes_enterprise_credit_state():
     html = main._web_login_html()
     for token in (
         'id="credits-calibration-state"',
         'id="stat-credits-meta"',
         'id="ov-credits-meta"',
+        'id="stat-credits-used"',
         "creditUiState",
+        "enterpriseCreditSummary",
+        "creditSummaryText",
+        "renderCreditSummary",
         "credits_reconciled_at",
-        "credits_reconcile_status",
-        "credits_reconcile_confidence",
-        "credits_official_remaining",
-        "credits_local_debit",
-        "creditStatusLabel",
-        "加权估算",
-        "待校准",
+        "usage_available",
+        "企业控制台用量未回传",
+        "官方用量未回传",
     ):
-        assert token in html
+        assert token in html, token
 
 
 def test_console_reconciles_new_settled_usage_once_without_fast_upstream_timer():
@@ -42,24 +42,37 @@ def test_console_reconciles_new_settled_usage_once_without_fast_upstream_timer()
     assert "never calls the" in html
 
 
-def test_console_accepts_old_and_reconciled_credit_shapes():
+def test_console_formats_enterprise_currency_and_legacy_credit_shapes():
     html = main._web_login_html()
-    set_credits_start = html.index("function setCredits")
-    set_credits_end = html.index("function setCheckinState", set_credits_start)
-    source = html[set_credits_start:set_credits_end]
     snapshot_start = html.index("function creditSnapshot")
-    snapshot_end = html.index("function creditStatusLabel", snapshot_start)
+    snapshot_end = html.index("function creditTime", snapshot_start)
     assert "data.account_credits||data.credits||data" in html[snapshot_start:snapshot_end]
-    assert "value.remaining" in source
-    assert "value.official_remaining" in source
-    assert "row.dataset.creditLocalDebit" in source
+
+    assert "function creditValueText(snap)" in html
+    assert "snap.billing_mode" in html
+    assert "snap.unit" in html
+    assert "snap.usage_available" in html
+    assert "function enterpriseCreditSummary(accounts)" in html
+    assert "creditUiState.summary" in html
 
     overview_start = html.index("async function refreshOverview()")
     overview_end = html.index("function renderOverview()", overview_start)
     assert "updateCreditCalibrationMeta" not in html[overview_start:overview_end]
-    # The renderer itself updates the calibration metadata after reading the
-    # overview account aggregate, preserving compatibility with old payloads.
     render_start = html.index("function renderOverview()")
     render_end = html.index("function renderOverviewChart()", render_start)
-    assert "updateCreditCalibrationMeta(a)" in html[render_start:render_end]
+    render_source = html[render_start:render_end]
+    assert "a.enterprise_credits" in render_source
+    assert "renderCreditSummary()" in render_source
 
+    # The check-in-era consumer reconciliation helpers and probes must stay out
+    # of the frontend, while the backend routes remain available for legacy
+    # clients.
+    for removed in (
+        "updateCreditCalibrationMeta",
+        "updateCreditCalibrationFromAccounts",
+        "creditStatusLabel",
+        "checkinRefreshAll",
+        "checkinClaimAll",
+        "/api/checkin/credits/accounts",
+    ):
+        assert removed not in html, removed

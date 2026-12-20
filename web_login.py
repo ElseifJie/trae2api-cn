@@ -325,11 +325,11 @@ function buildAuthUrl(){{
   var cb = 'http://127.0.0.1:{port}/authorize';
   var mid = randomHex(32), did = randomDigits(19), tid = state.traceId;
   var p = new URLSearchParams({{
-    login_version:'1',auth_from:'solo',login_channel:'native_ide',plugin_version:'2.3.24254',
+    login_version:'1',auth_from:'trae',login_channel:'native_ide',plugin_version:'2.3.116726',
     auth_type:'local',client_id:{client_id_js},redirect:'0',login_trace_id:tid,
     auth_callback_url:cb,machine_id:mid,device_id:did,x_device_id:did,x_machine_id:mid,
     x_device_brand:'Mac14,7',x_device_type:'mac',x_os_version:'macOS 26.4.1',x_env:'',
-    x_app_version:'0.1.7',x_app_type:'stable',hide_saas_login:'true'
+    x_app_version:'3.4.33',x_app_type:'stable',loginScope:'tob',hide_saas_login:'true'
   }});
   return {auth_url_js}+'?'+p.toString();
 }}

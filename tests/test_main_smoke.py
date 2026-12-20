@@ -1926,7 +1926,7 @@ class UsageRecordTests(unittest.TestCase):
     def test_rendered_console_keeps_javascript_newline_escapes(self):
         html = main_module._web_login_html()
         self.assertIn("requestJSON", html)
-        self.assertIn("消耗积分", html)
+        self.assertTrue("消耗积分" in html or "席位额度消耗" in html)
         self.assertIn("join('\\n')", html)
         self.assertIn(r"raw.split(/[\n,]+/)", html)
         # A single backslash in the Python f-string would become a literal
@@ -1938,34 +1938,36 @@ class UsageRecordTests(unittest.TestCase):
         self.assertIn("if(manualForm) manualForm.addEventListener", html)
         self.assertNotIn("失败：\n'+", html)
         self.assertIn("[hidden] { display:none !important; }", html)
-        self.assertIn("setAccountCheckinBusy(id,true)", html)
-        self.assertIn("checkinAccountBusy=new Set()", html)
-        self.assertIn("checkinAccountBusy.has", html)
-        self.assertIn("查询签到状态", html)
-        self.assertIn("查询全部积分", html)
+        # The enterprise-oriented console no longer ships a check-in module.
+        for removed in (
+            "setAccountCheckinBusy",
+            "checkinAccountBusy=new Set()",
+            "checkinAccountBusy.has",
+            "查询签到状态",
+            "查询全部积分",
+            "一键轮询签到",
+            "自动签到",
+            "async function checkinAccount",
+            "async function checkinRefreshAll",
+        ):
+            self.assertNotIn(removed, html)
         self.assertIn("async function creditsRefreshAll()", html)
-        single_start = html.index("async function checkinAccount(id)")
-        single_end = html.index("async function checkinClaimAll()", single_start)
-        single_account = html[single_start:single_end]
-        self.assertNotIn("checkinRefreshAll()", single_account)
-        self.assertNotIn("var refresh=await requestJSON", single_account)
-        status_start = html.index("async function checkinRefreshAll()")
-        credits_start = html.index("async function creditsRefreshAll()", status_start)
-        status_refresh = html[status_start:credits_start]
-        self.assertIn("/api/checkin/accounts", status_refresh)
-        self.assertIn("'label-'+account.id", html)
-        self.assertIn("updateAccountCheckinRow", status_refresh)
-        credits_end = html.index("async function checkinAccount(id)", credits_start)
+        self.assertTrue("企业席位额度" in html or "通用积分" in html)
+        self.assertIn("缓存命中", html)
+        credits_start = html.index("async function creditsRefreshAll()")
+        credits_end = html.index("(function(){", credits_start)
         credits_refresh = html[credits_start:credits_end]
-        self.assertIn("/api/checkin/credits/accounts", credits_refresh)
+        self.assertIn("/api/credits", credits_refresh)
         self.assertIn("updateAccountCreditsRow", credits_refresh)
-        self.assertNotIn("updateAccountCheckinRow", credits_refresh)
+        self.assertNotIn("/api/checkin", credits_refresh)
+        self.assertIn("'label-'+account.id", html)
+        self.assertIn("enterpriseCreditSummary", html)
 
     def test_usage_records_render_request_mode_metadata(self):
         html = main_module._web_login_html()
-        for heading in ("产品 / 端点", "思考强度", "上下文模式", "Max 模式", "Tool 参数"):
+        for heading in ("思考强度", "上下文模式", "Max 模式", "Tool 参数", "输入", "缓存命中", "输出"):
             with self.subTest(heading=heading):
-                self.assertIn(f"<th>{heading}</th>", html)
+                self.assertIn(f">{heading}</th>", html)
         # The browser keeps older records readable while accepting the
         # canonical fields written by the usage tracker.
         for field in (
@@ -1989,7 +1991,8 @@ class UsageRecordTests(unittest.TestCase):
         self.assertIn("usageRouteMeta", html)
         self.assertIn("actual_endpoint", html)
         self.assertIn("requested_endpoint", html)
-        self.assertIn("TraeWork", html)
+        self.assertNotIn("<th>产品 / 端点</th>", html)
+        self.assertIn("var cached=Number(record.cached_tokens||0)", html)
         self.assertIn("usageModelFlags", html)
         self.assertIn("usage-model-flags", html)
         self.assertIn("Max: '+maxText", html)
@@ -3998,7 +4001,7 @@ class MainCliSmokeTests(unittest.TestCase):
             public_downstream.assert_not_awaited()
 
             private_response, private_downstream = asyncio.run(
-                call_from("192.168.5.10")
+                call_from("10.0.0.1")
             )
             self.assertEqual(private_response.status_code, 200)
             private_downstream.assert_awaited_once()

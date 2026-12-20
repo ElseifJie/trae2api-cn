@@ -181,12 +181,22 @@ MODEL_ALIASES = {
 
 _ALIAS_LOOKUP = {k.lower(): v for k, v in MODEL_ALIASES.items()}
 MAX_MODEL_SUFFIX = "-max"
+_LITERAL_MAX_MODEL_IDS = {
+    part.strip().casefold()
+    for part in str(os.environ.get("TRAE_LITERAL_MAX_MODEL_IDS", "") or "").split(",")
+    if part.strip()
+}
 
 
 def split_max_model_name(model: Any) -> tuple[str, bool]:
     """Split the public ``<model>-max`` variant without guessing a model."""
 
     value = str(model or "").strip()
+    # A few current TRAE client model ids end in "-max" as part of their
+    # actual config name (for example qwen4-max).  They are literal models,
+    # not the relay's 1M-context "<base>-max" variant.
+    if value.casefold() in _LITERAL_MAX_MODEL_IDS:
+        return value, False
     if value.casefold().endswith(MAX_MODEL_SUFFIX) and len(value) > len(
         MAX_MODEL_SUFFIX
     ):
@@ -998,17 +1008,23 @@ async def fetch_account_credits(token: str = "", req_source: int = 1) -> dict:
             raise RuntimeError(f"Trae pay credits: {data.get('message') or data}")
         return data
 
-async def fetch_user_info(token: str = "") -> dict:
+async def fetch_user_info(token: str = "", host: str = "") -> dict:
     """Fetch the upstream profile (ScreenName/UserID) like the Trae client.
 
     The client posts to ``/cloudide/api/v3/trae/GetUserInfo`` with the JWT in
     ``x-cloudide-token``; ``Authorization: Cloud-IDE-JWT`` is rejected (401).
+    Enterprise accounts use their enterprise console host, which answers in
+    the ``Data.UserInfo`` envelope instead of the consumer ``Result`` shape.
     """
     if not token:
         token = auth.get_token()
     if not token:
         raise RuntimeError("No Cloud-IDE-JWT token available")
-    base = os.environ.get("TRAE_UG_API_HOST", TRAE_UG_API_HOST).rstrip("/")
+    base = (
+        enterprise_console_base(host)
+        if host
+        else os.environ.get("TRAE_UG_API_HOST", TRAE_UG_API_HOST).rstrip("/")
+    )
     url = f"{base}/cloudide/api/v3/trae/GetUserInfo"
     headers = {"Content-Type": "application/json", "x-cloudide-token": token}
     async with httpx.AsyncClient(timeout=20) as client:
@@ -1021,6 +1037,22 @@ async def fetch_user_info(token: str = "") -> dict:
         except Exception as e:
             raise RuntimeError(f"Trae user info invalid json: {e}") from e
     result = data.get("Result") if isinstance(data, dict) else None
+    if not isinstance(result, dict) or not result.get("UserID"):
+        enterprise_data = data.get("Data") if isinstance(data, dict) else None
+        if isinstance(enterprise_data, dict):
+            user_info = enterprise_data.get("UserInfo")
+            if isinstance(user_info, dict) and user_info.get("UserID"):
+                result = dict(user_info)
+                result.setdefault(
+                    "ScreenName",
+                    user_info.get("Name")
+                    or user_info.get("ScreenName")
+                    or user_info.get("screenName")
+                    or "",
+                )
+                for key in ("ProductType", "ProductTypeName", "ProductNames"):
+                    if key in enterprise_data and key not in result:
+                        result[key] = enterprise_data[key]
     if not isinstance(result, dict) or not result.get("UserID"):
         raise RuntimeError("Trae user info: empty Result")
     return result
@@ -1191,6 +1223,454 @@ async def fetch_account_work_credits(token: str = "") -> dict:
 async def fetch_account_total_credits(token: str = "") -> dict:
     """Fetch all account credits (all packs, both general and work)."""
     return await fetch_account_credits(token, req_source=0)
+
+
+ENTERPRISE_CONSOLE_DEFAULT_URL = "https://console.enterprise.trae.cn"
+_ENTERPRISE_TOKEN_PRODUCT_TYPES = frozenset({210, 220, 230, 310})
+_ENTERPRISE_UNLIMITED_THRESHOLD = 1_000_000_000
+
+
+def enterprise_console_base(host: str = "") -> str:
+    """Return the origin of an enterprise console host.
+
+    The account's saved ``host`` may point at its authorization page.  Keep
+    only the origin for API calls so a copied login URL cannot produce paths
+    such as ``/authorization/trae/gtm/...``.
+    """
+
+    raw = str(
+        host
+        or os.environ.get("TRAE_ENTERPRISE_CONSOLE_URL")
+        or ENTERPRISE_CONSOLE_DEFAULT_URL
+    ).strip()
+    parsed = urlsplit(raw)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return raw.rstrip("/")
+
+
+def _enterprise_headers(token: str, user_id: str = "") -> dict[str, str]:
+    headers = build_headers(token_override=token, user_id_override=str(user_id or ""))
+    headers["Accept"] = "application/json"
+    headers["Content-Type"] = "application/json"
+    headers["X-Trae-Client-Type"] = "ide"
+    headers.pop("Connection", None)
+    return headers
+
+
+def enterprise_usage_window(now: Optional[float] = None) -> tuple[int, int, int]:
+    """Return (start_ms, end_ms, days) for the console personal usage page."""
+
+    try:
+        days = int(float(os.environ.get("TRAE_ENTERPRISE_USAGE_DAYS", "30") or "30"))
+    except (TypeError, ValueError):
+        days = 30
+    days = max(1, min(days, 366))
+    end_ms = int((time.time() if now is None else now) * 1000)
+    return end_ms - days * 86_400_000, end_ms, days
+
+
+async def _enterprise_post(
+    client: httpx.AsyncClient,
+    base: str,
+    path: str,
+    headers: Mapping[str, str],
+    payload: Optional[Mapping[str, Any]] = None,
+) -> dict:
+    response = await client.post(
+        base.rstrip("/") + path,
+        headers=dict(headers),
+        json=dict(payload or {}),
+    )
+    text = response.text
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"Trae enterprise console [{response.status_code}] {path}: {text[:300]}"
+        )
+    try:
+        data = response.json()
+    except Exception as exc:
+        raise RuntimeError(f"Trae enterprise console invalid json: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("Trae enterprise console returned a non-object response")
+    code = data.get("code")
+    if code not in (None, 0, "0"):
+        raise RuntimeError(
+            f"Trae enterprise console {path}: "
+            f"{data.get('message') or data.get('msg') or code}"
+        )
+    return data
+
+
+def _enterprise_data(payload: Any) -> dict:
+    if not isinstance(payload, Mapping):
+        return {}
+    for key in ("Data", "data"):
+        nested = payload.get(key)
+        if isinstance(nested, Mapping):
+            return dict(nested)
+    return {}
+
+
+def _enterprise_quota_root(payload: Any) -> dict:
+    if not isinstance(payload, Mapping):
+        return {}
+    root = payload.get("user_model_quota")
+    if isinstance(root, Mapping):
+        return dict(root)
+    data = _enterprise_data(payload)
+    root = data.get("user_model_quota")
+    return dict(root) if isinstance(root, Mapping) else {}
+
+
+def _enterprise_chat_details(
+    usage_payload: Any, user_id: str
+) -> tuple[list[Mapping[str, Any]] | None, int]:
+    """Return one account's model usage rows and the number of seats returned.
+
+    The console answers an administrator with every seat in the tenant.
+    Explicitly filter to the bound seat; with no id only a single-seat answer
+    is safe to attribute.
+    """
+
+    if not isinstance(usage_payload, Mapping):
+        return None, 0
+    raw_list = usage_payload.get("user_usage_list")
+    if not isinstance(raw_list, list):
+        return None, 0
+    seats = [item for item in raw_list if isinstance(item, Mapping)]
+    target = str(user_id or "").strip()
+    if target:
+        own = [item for item in seats if str(item.get("user_id") or "") == target]
+        seats = own
+    elif len(seats) != 1:
+        return None, len(seats)
+    details: list[Mapping[str, Any]] = []
+    saw_details = False
+    for seat in seats:
+        in_seat = seat.get("in_seat_detail")
+        if not isinstance(in_seat, Mapping):
+            continue
+        rows = in_seat.get("chat_usage_details")
+        if rows is None:
+            continue
+        saw_details = True
+        if isinstance(rows, list):
+            details.extend(item for item in rows if isinstance(item, Mapping))
+    return (details if saw_details else None), len(seats)
+
+
+def _enterprise_reset_at(core_payload: Any) -> Optional[float]:
+    data = _enterprise_data(core_payload)
+    if not data:
+        data = dict(core_payload) if isinstance(core_payload, Mapping) else {}
+    raw = data.get("ResetTime")
+    parsed = _credit_decimal(raw)
+    if parsed is None or parsed <= 0:
+        return None
+    value = float(parsed)
+    # The console sends milliseconds; accept seconds for fixtures/gateways.
+    if value >= 10**11:
+        value /= 1000.0
+    if value < 946684800 or value > 4_102_444_800:  # 2000-01-01 .. 2100-01-01
+        return None
+    return value
+
+
+def _enterprise_money_sum(
+    details: Optional[list[Mapping[str, Any]]], field: str
+) -> Optional[float]:
+    if details is None:
+        return None
+    total = Decimal(0)
+    found = False
+    aliases = {
+        "total_cost_currency": (
+            "total_cost_currency",
+            "totalCostCurrency",
+            "cost_currency",
+            "costCurrency",
+        ),
+        "total_token_usage": (
+            "total_token_usage",
+            "totalTokenUsage",
+            "token_used",
+            "tokenUsed",
+        ),
+    }.get(field, (field,))
+    for row in details:
+        value = None
+        for alias in aliases:
+            if alias in row:
+                value = _credit_decimal(row.get(alias))
+                if value is not None:
+                    break
+        if value is not None:
+            found = True
+            total += max(value, Decimal(0))
+    if details and not found:
+        return None
+    return float(total)
+
+
+def parse_enterprise_usage_snapshot(
+    quota_payload: Any,
+    usage_payload: Any = None,
+    core_payload: Any = None,
+    user_payload: Any = None,
+    *,
+    account_id: str = "",
+    now: Optional[float] = None,
+    window_start_ms: Optional[int] = None,
+    window_end_ms: Optional[int] = None,
+) -> dict:
+    """Normalize the enterprise console's seat quota and usage response.
+
+    Enterprise (SaaS) accounts bill against their console seat pool rather
+    than the consumer credit packs.  The console exposes the seat pool through
+    ``get_personal_quota``; a token-metered tenant uses the token quota and
+    every other tenant uses the currency quota.  Per-model usage can be
+    absent while the upstream usage ledger has no settled rows, and that case
+    is kept explicitly unknown instead of being reported as zero spend.
+    """
+
+    quota = _enterprise_quota_root(quota_payload)
+    user_data = _enterprise_data(user_payload)
+    user_info = user_data.get("UserInfo")
+    user_info = dict(user_info) if isinstance(user_info, Mapping) else {}
+    tenant = user_data.get("TenantInfoBase")
+    tenant = dict(tenant) if isinstance(tenant, Mapping) else {}
+
+    def first_int(*values: Any) -> Optional[int]:
+        for value in values:
+            parsed = _credit_decimal(value)
+            if parsed is not None:
+                return int(parsed)
+        return None
+
+    product_type = first_int(
+        user_data.get("ProductType"),
+        tenant.get("ProductType"),
+        quota.get("product_type"),
+    )
+    token_billed = product_type in _ENTERPRISE_TOKEN_PRODUCT_TYPES
+    plan_names = user_data.get("ProductNames")
+    plan_name = str(
+        user_data.get("ProductTypeName")
+        or (plan_names[0] if isinstance(plan_names, list) and plan_names else "")
+        or ""
+    ).strip()
+    user_id = str(
+        user_info.get("UserID")
+        or quota.get("user_id")
+        or account_id
+        or ""
+    ).strip()
+    user_name = str(
+        user_info.get("Name")
+        or user_info.get("ScreenName")
+        or user_info.get("screenName")
+        or ""
+    ).strip()
+
+    if token_billed:
+        billing_mode = "tokens"
+        unit = "tokens"
+        seat_raw = quota.get("seat_pool_token_quota")
+        paygo_raw = quota.get("paygo_token_quota")
+        used_field = "total_token_usage"
+        # The console stores token quotas in units of 10,000 tokens.
+        multiplier = Decimal(10_000)
+    else:
+        billing_mode = "currency"
+        unit = "CNY"
+        seat_raw = quota.get("seat_pool_currency_quota")
+        paygo_raw = quota.get("paygo_currency_quota")
+        used_field = "total_cost_currency"
+        multiplier = Decimal(1)
+
+    def quota_number(raw: Any) -> tuple[Optional[float], bool]:
+        parsed = _credit_decimal(raw)
+        if parsed is None:
+            return None, False
+        if parsed < 0 or parsed >= _ENTERPRISE_UNLIMITED_THRESHOLD:
+            return None, True
+        return float(parsed * multiplier), False
+
+    seat_limit, seat_unlimited = quota_number(seat_raw)
+    paygo_limit, paygo_unlimited = quota_number(paygo_raw)
+    details, seat_count = _enterprise_chat_details(usage_payload, user_id)
+    used = _enterprise_money_sum(details, used_field)
+    usage_available = details is not None
+    remaining = (
+        None
+        if seat_unlimited or seat_limit is None or used is None
+        else max(seat_limit - used, 0.0)
+    )
+
+    core_data = _enterprise_data(core_payload)
+    if not core_data and isinstance(core_payload, Mapping):
+        core_data = dict(core_payload)
+    paygo_used_number = _credit_decimal(
+        core_data.get("PayAsYouGoUsed")
+        if core_data
+        else None
+    )
+    paygo_used = (
+        float(paygo_used_number)
+        if paygo_used_number is not None and paygo_used_number >= 0
+        else None
+    )
+    reset_at = _enterprise_reset_at(core_payload)
+    observed = time.time() if now is None else float(now)
+    seat_limit_json = _json_credit_number(Decimal(str(seat_limit))) if seat_limit is not None else None
+    used_json = _json_credit_number(Decimal(str(used))) if used is not None else None
+    remaining_json = (
+        _json_credit_number(Decimal(str(remaining))) if remaining is not None else None
+    )
+    unlimited = bool(seat_unlimited)
+    account_credits = {
+        "total_limit": 0 if unlimited else seat_limit_json,
+        "used": used_json,
+        "remaining": remaining_json,
+        "unlimited": unlimited,
+        "is_credits_billing": False,
+        "packs": 1,
+        "billing_mode": billing_mode,
+        "unit": unit,
+        "currency": "CNY" if billing_mode == "currency" else "",
+        "plan_name": plan_name,
+        "enterprise": True,
+        "usage_available": usage_available,
+        "seat_count": seat_count,
+        "official_remaining": remaining_json,
+        "official_used": used_json,
+        "credits_anchor_at": observed,
+        "credits_anchor_used": used_json,
+        "credits_reconciled_at": observed,
+        "reconcile_status": "ok" if usage_available else "usage_unavailable",
+        "reconcile_source": "enterprise_console",
+        "reconcile_confidence": 1.0,
+        "paygo_unlimited": paygo_unlimited,
+        "paygo_limit": paygo_limit,
+        "paygo_used": paygo_used,
+        "reset_at": reset_at,
+        "entitlement_updated_at": observed,
+    }
+    if plan_name:
+        account_credits["account_tier"] = plan_name
+    return {
+        "source": "enterprise_console",
+        "billing_mode": billing_mode,
+        "unit": unit,
+        "currency": "CNY" if billing_mode == "currency" else "",
+        "plan_name": plan_name,
+        "product_type": product_type,
+        "user_id": user_id,
+        "user_name": user_name,
+        "seat_limit": seat_limit_json,
+        "seat_used": used_json,
+        "seat_remaining": remaining_json,
+        "unlimited": unlimited,
+        "usage_available": usage_available,
+        "paygo_unlimited": paygo_unlimited,
+        "paygo_limit": paygo_limit,
+        "paygo_used": paygo_used,
+        "reset_at": reset_at,
+        "observed_at": observed,
+        "usage_window": {
+            "start_ms": window_start_ms,
+            "end_ms": window_end_ms,
+        },
+        "account_credits": account_credits,
+    }
+
+
+async def fetch_enterprise_usage_snapshot(
+    token: str = "",
+    *,
+    host: str = "",
+    user_id: str = "",
+    now: Optional[float] = None,
+) -> dict:
+    """Fetch the real enterprise seat quota and official usage snapshot."""
+
+    token = str(token or auth.get_token() or "").strip()
+    if not token:
+        raise RuntimeError("No Cloud-IDE-JWT token available")
+    base = enterprise_console_base(host)
+    headers = _enterprise_headers(token, user_id)
+    start_ms, end_ms, days = enterprise_usage_window(now)
+    async with httpx.AsyncClient(timeout=30) as client:
+        async def optional(path: str, payload: Mapping[str, Any]) -> dict | None:
+            try:
+                return await _enterprise_post(client, base, path, headers, payload)
+            except Exception as exc:
+                logger.debug("enterprise console optional read %s failed: %s", path, exc)
+                return None
+
+        quota, usage, core, user = await asyncio.gather(
+            _enterprise_post(
+                client,
+                base,
+                "/trae/gtm/tob/api/v1/config/get_personal_quota",
+                headers,
+                {},
+            ),
+            optional(
+                "/trae/gtm/tob/api/v1/config/get_user_model_usage",
+                {"start_time": start_ms, "end_time": end_ms},
+            ),
+            optional(
+                "/trae/gtm/tob/api/v1/config/get_personal_core_data",
+                {},
+            ),
+            optional(
+                "/cloudide/api/v3/trae/GetUserInfo",
+                {},
+            ),
+        )
+    snapshot = parse_enterprise_usage_snapshot(
+        quota,
+        usage,
+        core,
+        user,
+        account_id=str(user_id or ""),
+        now=now,
+        window_start_ms=start_ms,
+        window_end_ms=end_ms,
+    )
+    snapshot["usage_days"] = days
+    return snapshot
+
+
+async def fetch_enterprise_used_total(
+    token: str = "",
+    *,
+    host: str = "",
+    user_id: str = "",
+    billing_mode: str = "currency",
+    now: Optional[float] = None,
+) -> Optional[float]:
+    """Return the enterprise seat usage total, or None when not settled."""
+
+    token = str(token or auth.get_token() or "").strip()
+    if not token:
+        return None
+    base = enterprise_console_base(host)
+    headers = _enterprise_headers(token, user_id)
+    start_ms, end_ms, _days = enterprise_usage_window(now)
+    async with httpx.AsyncClient(timeout=30) as client:
+        payload = await _enterprise_post(
+            client,
+            base,
+            "/trae/gtm/tob/api/v1/config/get_user_model_usage",
+            headers,
+            {"start_time": start_ms, "end_time": end_ms},
+        )
+    details, _count = _enterprise_chat_details(payload, user_id)
+    field = "total_token_usage" if billing_mode == "tokens" else "total_cost_currency"
+    return _enterprise_money_sum(details, field)
 
 
 def _session_token_usage(data: Mapping[str, Any], session_id: str) -> dict:
@@ -4035,6 +4515,14 @@ async def send_chat_request(messages: list[dict], model: str, stream: bool, opti
 
 _MODEL_LIST_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _MODEL_LIST_CACHE_TTL = float(os.environ.get("TRAE_MODEL_LIST_CACHE_TTL", "300"))
+
+
+def client_catalog_function() -> str:
+    """Return the TRAE client catalog function when native client mode is on."""
+
+    return str(os.environ.get("TRAE_CLIENT_CATALOG_FUNCTION", "") or "").strip().lower()
+
+
 # Lowercase public id -> exact upstream config name, learned from the live
 # model list (for example ``doubao-seed-code`` -> ``Doubao-Seed-Code``).
 _UPSTREAM_MODEL_CASE: dict[str, str] = {}
@@ -4437,6 +4925,7 @@ async def get_models(force: bool = False) -> list[dict]:
     never exposed.
     """
     created = int(time.time())
+    native_function = client_catalog_function()
     account_id, record = auth.get_active_account_snapshot()
     token = str((record or {}).get("token") or "") or auth.get_token()
     bound_user_id = str((record or {}).get("user_id") or account_id or auth.get_user_id() or "").strip()
@@ -4445,10 +4934,66 @@ async def get_models(force: bool = False) -> list[dict]:
     cache_key = _model_catalog_cache_key(
         token, bound_user_id, provider_specific=provider,
     )
+    if native_function:
+        cache_key += f":client:{native_function}"
 
     cached = _MODEL_LIST_CACHE.get(cache_key)
     if not force and cached and time.time() - cached[0] < _MODEL_LIST_CACHE_TTL:
         return copy.deepcopy(cached[1])
+
+    if native_function:
+        # The current TRAE desktop exposes one client-facing catalog for the
+        # selected function.  Do not merge the legacy Remote/Work/Solo
+        # catalogs or synthesize lower-case / -max duplicates: those entries
+        # are relay-era transport metadata, not models shown by the client.
+        if not token:
+            raise RuntimeError("No account token for the TRAE client model list")
+        configs = await _cached_model_catalog(
+            "solo",
+            token,
+            user_id_override=bound_user_id,
+            provider_specific=provider,
+            raw_chat_function=native_function,
+            force=force,
+        )
+        items: list[dict] = []
+        for name, config in configs.items():
+            exact = str(name or "").strip()
+            if not exact or exact.casefold() in _HIDDEN_INTERNAL_MODEL_IDS:
+                continue
+            if config.get("status") is False or config.get("selectable") is False:
+                continue
+            usage = config.get("usage")
+            if usage and usage != "chat_completion":
+                continue
+            if config.get("config_switch") is False:
+                continue
+            metadata = _public_model_metadata(config)
+            item = _model_item(
+                exact,
+                created,
+                endpoint="ide",
+                endpoints=["ide"],
+                metadata=metadata,
+            )
+            for legacy_key in (
+                "endpoint",
+                "endpoints",
+                "endpoint_group",
+                "endpoint_groups",
+                "alias_for",
+                "variant_of",
+            ):
+                item.pop(legacy_key, None)
+            items.append(item)
+            if exact.casefold() != exact:
+                _UPSTREAM_MODEL_CASE[exact.casefold()] = exact
+        if not items:
+            raise RuntimeError(
+                f"TRAE client model list is empty for function {native_function}"
+            )
+        _MODEL_LIST_CACHE[cache_key] = (time.time(), copy.deepcopy(items))
+        return items
 
     catalogs: list[tuple[Mapping[str, dict], Optional[list[str]]]] = []
     if token:

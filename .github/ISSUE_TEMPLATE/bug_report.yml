@@ -1,0 +1,67 @@
+name: 错误报告
+description: 部署、授权、模型调用或控制台出现异常时使用
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请确认已阅读 README 的排查章节，并删除日志中的
+        `RELAY_API_KEYS`、Token、Cookie、账号信息和私有对话内容。
+        安全问题请按 SECURITY.md 私下报告，不要发在这里。
+  - type: input
+    id: version
+    attributes:
+      label: 版本或提交
+      description: 例如 v1.1.0，或 `git rev-parse --short HEAD` 的输出
+      placeholder: v1.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: 运行方式
+      options:
+        - Docker Compose
+        - 直接运行 Python / uvicorn
+        - 其他（请在补充信息中说明）
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 环境
+      description: 操作系统、Python / Docker 版本、上游模式（UPSTREAM_MODE）
+      placeholder: macOS 15 / Docker 29 / UPSTREAM_MODE=ide
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请给出最小、可重复的步骤
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果与脱敏日志
+      description: 请去掉 API Key、Token、Cookie 和账号标识
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过已有 issue，并确认日志与截图中没有真实凭据或账号信息。
+          required: true

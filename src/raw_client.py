@@ -1322,6 +1322,25 @@ def build_traecode_chat_body(
             descriptor = candidate
             break
     if isinstance(descriptor, Mapping):
+        # Current TRAE clients send the selected provider detail's encrypted
+        # model parameters on the raw-v2 request.  Some model families (for
+        # example Kimi-K3.1-Pro) reject the request with 4001 when this field
+        # is omitted even though the config name and provider model id match.
+        try:
+            from . import trae_client as _trae_client
+
+            native_client_mode = bool(_trae_client.client_catalog_function())
+        except Exception:
+            native_client_mode = False
+        if native_client_mode and "encrypted_model_params" not in body:
+            selected_detail = _traecode_selected_provider_detail(descriptor)
+            encrypted = (
+                selected_detail.get("encrypted_model_params")
+                if isinstance(selected_detail, Mapping)
+                else None
+            )
+            if encrypted:
+                body["encrypted_model_params"] = copy.deepcopy(encrypted)
         effort_model, effort_level = apply_reasoning_effort(descriptor, options)
         body.pop("reasoning_effort", None)
         body.pop("reasoning_effort_level", None)

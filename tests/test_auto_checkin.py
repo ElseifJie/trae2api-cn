@@ -166,10 +166,12 @@ class AutoCheckinApiTests(unittest.TestCase):
             self.assertEqual(got["timezone"], "Asia/Shanghai")
             self.assertTrue(got["enabled"])
             html = client.get("/web/login").text
-        self.assertIn('id="auto-checkin-toggle"', html)
-        self.assertIn('id="auto-checkin-time"', html)
-        self.assertIn("saveAutoCheckin()", html)
-        self.assertIn('value="06:15"', html)
+        # The enterprise-oriented console no longer exposes the check-in
+        # scheduler; the legacy API round-trip above still works.
+        self.assertNotIn('id="auto-checkin-toggle"', html)
+        self.assertNotIn('id="auto-checkin-time"', html)
+        self.assertNotIn("saveAutoCheckin()", html)
+        self.assertNotIn('value="06:15"', html)
 
 
 if __name__ == "__main__":

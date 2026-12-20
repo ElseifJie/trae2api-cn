@@ -1,0 +1,24 @@
+# v1.1.0 企业版部署入口。配置与根目录 docker-compose.yml 一致：
+# 只绑定 127.0.0.1、使用 ./data 保存账号与消费记录、启用日志滚动。
+services:
+  trae-cn-relay:
+    build:
+      context: .
+      args:
+        RELAY_BUILD_REVISION: "${RELAY_BUILD_REVISION:-local}"
+    image: trae2api-cn:enterprise
+    container_name: trae-cn-relay
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      # 只发布到本机回环地址；跨机访问请用 SSH 隧道或自己的带鉴权反代。
+      - "127.0.0.1:${RELAY_PORT:-8000}:${PORT:-8000}"
+    volumes:
+      - ./.env:/app/.env
+      - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

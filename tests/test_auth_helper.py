@@ -30,9 +30,9 @@ def isolated_helper_environment(monkeypatch):
 class AddressResolutionTests(unittest.TestCase):
     def test_host_header_wins_over_default(self):
         candidates = auth_helper.candidate_hosts(
-            scheme="http", host="192.168.5.246:8000"
+            scheme="http", host="203.0.113.10:8000"
         )
-        self.assertEqual(auth_helper.pick_relay_url(candidates), "http://192.168.5.246:8000")
+        self.assertEqual(auth_helper.pick_relay_url(candidates), "http://203.0.113.10:8000")
 
     def test_public_env_variable_overrides_everything(self):
         candidates = auth_helper.candidate_hosts(
@@ -106,43 +106,43 @@ class RenderTests(unittest.TestCase):
         generated = auth_helper.render(
             "py",
             template=self.template(),
-            relay_url="http://10.11.12.13:9100",
+            relay_url="http://192.0.2.13:9100",
             listener_port=8766,
             client_id="ono9krqynydwx5",
             auth_url="https://www.trae.cn/authorization",
             generated_at="2026-10-13 01:00:00",
         )
-        self.assertIn('DEFAULT_RELAY_URL = "http://10.11.12.13:9100"', generated)
+        self.assertIn('DEFAULT_RELAY_URL = "http://192.0.2.13:9100"', generated)
         self.assertIn("DEFAULT_LISTENER_PORT = 8766", generated)
-        self.assertIn("[--relay http://10.11.12.13:9100] [--port 8766]", generated)
-        self.assertIn("# 中转站:   http://10.11.12.13:9100", generated)
+        self.assertIn("[--relay http://192.0.2.13:9100] [--port 8766]", generated)
+        self.assertIn("# 中转站:   http://192.0.2.13:9100", generated)
         # 生成的脚本必须仍然是一份合法 python，且不含任何哨兵/旧硬编码地址。
         compile(generated, "web_login.py", "exec")
         self.assertNotIn("__TRAE_RELAY_BASE_URL__", generated)
-        self.assertNotIn("192.168.5.246", generated)
+        self.assertNotIn("203.0.113.10", generated)
 
     def test_bat_and_sh_embed_the_deployment_address(self):
         bat = auth_helper.render(
             "bat",
             template="",
-            relay_url="http://192.168.5.246:8000",
+            relay_url="http://203.0.113.10:8000",
             listener_port=8765,
             client_id="x",
             auth_url="https://www.trae.cn/authorization",
             generated_at="",
         )
-        self.assertIn('set "RELAY=http://192.168.5.246:8000"', bat)
+        self.assertIn('set "RELAY=http://203.0.113.10:8000"', bat)
         self.assertIn("\r\n", bat)
         sh = auth_helper.render(
             "sh",
             template="",
-            relay_url="http://192.168.5.246:8000",
+            relay_url="http://203.0.113.10:8000",
             listener_port=8765,
             client_id="x",
             auth_url="https://www.trae.cn/authorization",
             generated_at="",
         )
-        self.assertIn('RELAY="http://192.168.5.246:8000"', sh)
+        self.assertIn('RELAY="http://203.0.113.10:8000"', sh)
         self.assertTrue(sh.startswith("#!/bin/sh"))
 
     def test_file_names_and_media_types(self):
@@ -207,40 +207,40 @@ class DownloadEndpointTests(unittest.TestCase):
     def test_browser_origin_is_baked_into_download(self):
         response = self.client.get(
             "/web/login/download",
-            params={"as": "py", "relay": "http://192.168.9.9:8123"},
-            headers={"host": "192.168.9.9:8123"},
+            params={"as": "py", "relay": "http://198.51.100.9:8123"},
+            headers={"host": "198.51.100.9:8123"},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn('DEFAULT_RELAY_URL = "http://192.168.9.9:8123"', response.text)
+        self.assertIn('DEFAULT_RELAY_URL = "http://198.51.100.9:8123"', response.text)
         self.assertIn('attachment; filename="web_login.py"', response.headers["content-disposition"])
-        self.assertEqual(response.headers["x-relay-base-url"], "http://192.168.9.9:8123")
+        self.assertEqual(response.headers["x-relay-base-url"], "http://198.51.100.9:8123")
         self.assertEqual(response.headers["cache-control"], "no-store")
 
     def test_host_header_used_when_browser_omits_relay(self):
         response = self.client.get(
-            "/web/login/download", params={"as": "py"}, headers={"host": "192.168.5.246:8000"}
+            "/web/login/download", params={"as": "py"}, headers={"host": "203.0.113.10:8000"}
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn('DEFAULT_RELAY_URL = "http://192.168.5.246:8000"', response.text)
+        self.assertIn('DEFAULT_RELAY_URL = "http://203.0.113.10:8000"', response.text)
 
     def test_bat_download(self):
         response = self.client.get(
             "/web/login/download",
-            params={"as": "bat", "relay": "http://192.168.9.9:8123"},
-            headers={"host": "192.168.9.9:8123"},
+            params={"as": "bat", "relay": "http://198.51.100.9:8123"},
+            headers={"host": "198.51.100.9:8123"},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn('set "RELAY=http://192.168.9.9:8123"', response.text)
+        self.assertIn('set "RELAY=http://198.51.100.9:8123"', response.text)
         self.assertIn('filename="start_auth.bat"', response.headers["content-disposition"])
 
     def test_sh_download(self):
         response = self.client.get(
             "/web/login/download",
-            params={"as": "sh", "relay": "http://192.168.9.9:8123"},
-            headers={"host": "192.168.9.9:8123"},
+            params={"as": "sh", "relay": "http://198.51.100.9:8123"},
+            headers={"host": "198.51.100.9:8123"},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn('RELAY="http://192.168.9.9:8123"', response.text)
+        self.assertIn('RELAY="http://198.51.100.9:8123"', response.text)
 
     def test_invalid_kind_rejected(self):
         response = self.client.get("/web/login/download", params={"as": "com"})
@@ -251,22 +251,22 @@ class DownloadEndpointTests(unittest.TestCase):
         response = self.client.get(
             "/web/login/download",
             params={"as": "py", "relay": evil},
-            headers={"host": "192.168.5.246:8000"},
+            headers={"host": "203.0.113.10:8000"},
         )
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("pwned", response.text)
-        self.assertIn('DEFAULT_RELAY_URL = "http://192.168.5.246:8000"', response.text)
+        self.assertIn('DEFAULT_RELAY_URL = "http://203.0.113.10:8000"', response.text)
         compile(response.text, "web_login.py", "exec")
 
     def test_helper_info_reports_generated_address(self):
         response = self.client.get(
             "/web/login/helper-info",
-            params={"relay": "http://192.168.9.9:8123"},
-            headers={"host": "192.168.9.9:8123"},
+            params={"relay": "http://198.51.100.9:8123"},
+            headers={"host": "198.51.100.9:8123"},
         )
         self.assertEqual(response.status_code, 200)
         payload = response.json()
-        self.assertEqual(payload["relay_url"], "http://192.168.9.9:8123")
+        self.assertEqual(payload["relay_url"], "http://198.51.100.9:8123")
         self.assertTrue(payload["generated_py"].startswith("/web/login/download"))
         self.assertEqual(payload["generated_sh"], "/web/login/download?as=sh")
         self.assertFalse(any(key.startswith("release_") for key in payload))
@@ -276,7 +276,7 @@ class DownloadEndpointTests(unittest.TestCase):
             with self.subTest(endpoint=endpoint):
                 response = self.client.get(
                     endpoint, params={"relay": "https://attacker.example"},
-                    headers={"host": "192.168.5.246:8000"},
+                    headers={"host": "203.0.113.10:8000"},
                 )
                 self.assertEqual(response.status_code, 400)
 
@@ -343,7 +343,7 @@ class HelperScriptSelfTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("web_login_template", REPO_ROOT / "web_login.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        self.assertEqual(module.normalize_relay_url("192.168.5.246:8000"), "http://192.168.5.246:8000")
+        self.assertEqual(module.normalize_relay_url("203.0.113.10:8000"), "http://203.0.113.10:8000")
         self.assertEqual(module.normalize_relay_url("http://a.b:8000/"), "http://a.b:8000")
         self.assertEqual(module.normalize_relay_url("http://a.b:8000/x?a=1"), "")
         self.assertEqual(module.normalize_relay_url("javascript:alert(1)"), "")
@@ -388,7 +388,7 @@ class DeploymentEnvTests(unittest.TestCase):
     def test_explicit_deployment_env_wins_over_browser(self):
         response = self._download(
             headers={"host": "127.0.0.1:8000"},
-            params={"as": "py", "relay": "http://192.168.9.9:8123"},
+            params={"as": "py", "relay": "http://198.51.100.9:8123"},
             env={"TRAE_PUBLIC_BASE_URL": "https://gateway.internal:8443"},
         )
         self.assertEqual(response.status_code, 200)
@@ -397,14 +397,14 @@ class DeploymentEnvTests(unittest.TestCase):
     def test_proxy_headers_can_be_disabled(self):
         response = self._download(
             headers={
-                "host": "192.168.5.246:8000",
+                "host": "203.0.113.10:8000",
                 "x-forwarded-host": "attacker.example",
                 "x-forwarded-proto": "https",
             },
             env={"TRAE_TRUST_PROXY_HEADERS": "0"},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn('DEFAULT_RELAY_URL = "http://192.168.5.246:8000"', response.text)
+        self.assertIn('DEFAULT_RELAY_URL = "http://203.0.113.10:8000"', response.text)
         self.assertNotIn("attacker.example", response.text)
 
     def test_proxy_headers_are_used_when_trusted(self):
@@ -426,12 +426,12 @@ class DeploymentEnvTests(unittest.TestCase):
 
     def test_listener_port_from_env_is_baked(self):
         response = self._download(
-            headers={"host": "192.168.5.246:8000"},
-            params={"as": "py", "relay": "http://192.168.5.246:8000"},
+            headers={"host": "203.0.113.10:8000"},
+            params={"as": "py", "relay": "http://203.0.113.10:8000"},
             env={"WEB_LOGIN_LISTENER_PORT": "9321"},
         )
         self.assertIn("DEFAULT_LISTENER_PORT = 9321", response.text)
-        self.assertIn("[--relay http://192.168.5.246:8000] [--port 9321]", response.text)
+        self.assertIn("[--relay http://203.0.113.10:8000] [--port 9321]", response.text)
 
 
 class ReleaseAssetBuildTests(unittest.TestCase):
@@ -466,13 +466,13 @@ class ReleaseAssetBuildTests(unittest.TestCase):
             self.assertIn(auth_helper.DEFAULT_RELAY_URL, py)
             self.assertNotIn("__TRAE_RELAY_BASE_URL__", py)
             self.assertNotIn("<relay-host>", py)
-            self.assertNotIn("192.168.5.246", py)
+            self.assertNotIn("203.0.113.10", py)
             self.assertIn("通用版授权助手", py)
 
             bat_bytes = (output / "start_auth.bat").read_bytes()
             self.assertIn(b"\r\n", bat_bytes)
             bat = bat_bytes.decode("utf-8")
-            self.assertNotIn("192.168.5.246", bat)
+            self.assertNotIn("203.0.113.10", bat)
             sh = (output / "start_auth.sh").read_text(encoding="utf-8")
             self.assertTrue(sh.startswith("#!/bin/sh"))
 
@@ -486,10 +486,10 @@ class RepositoryCopyTests(unittest.TestCase):
     def test_repository_helper_copies_are_generic(self):
         for name in ("start_auth.bat", "start_auth.sh"):
             text = (REPO_ROOT / name).read_text(encoding="utf-8")
-            self.assertNotIn("192.168.5.246", text, name)
+            self.assertNotIn("203.0.113.10", text, name)
             self.assertNotIn("__TRAE_RELAY_BASE_URL__", text, name)
         shipped = (REPO_ROOT / "web_login.py").read_text(encoding="utf-8")
-        self.assertNotIn("192.168.5.246", shipped)
+        self.assertNotIn("203.0.113.10", shipped)
 
     def test_console_offers_the_platform_matching_one_click_script(self):
         from src.main import app
@@ -517,7 +517,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 (async function() {
   for (const [origin, prefix, platform] of [
-    ['http://192.168.5.246:8123', '', 'Win32'],
+    ['http://203.0.113.10:8123', '', 'Win32'],
     ['https://relay.example:9443', '/relay', 'Linux'],
     ['http://[::1]:9123', '', 'Win32']
   ]) {

@@ -608,14 +608,14 @@ def _ensure_model_account_enabled(account_id: str = "", token: str = "") -> None
     for identity in identities:
         if not auth.is_account_model_enabled(identity):
             raise _ModelAccountUnavailable(
-                "The bound model account is disabled; enable it in 账号与签到 "
+                "The bound model account is disabled; enable it in 账号与额度 "
                 "or start a new session with an enabled account"
             )
     if not identities:
         accounts = auth.get_accounts_raw()
         if accounts and all(not auth._record_model_enabled(rec) for _, rec in accounts):
             raise _ModelAccountUnavailable(
-                "No enabled model account available; enable an account in 账号与签到"
+                "No enabled model account available; enable an account in 账号与额度"
             )
 
 
@@ -695,6 +695,7 @@ PUBLIC_PATHS = {
     "/api/usage/last",
     "/api/usage/records",
     "/api/overview",
+    "/api/credits",
     # TraeWork custom-model management probes cannot reliably attach the
     # relay API key before the model has been saved. Chat ingress remains
     # protected by the normal middleware; only connectivity is public.
@@ -1045,7 +1046,7 @@ def _apply_parsed_creds(p: dict) -> None:
     )
 
 
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.1.0"
 
 # Inline Lucide icons (ISC license) so the intranet console has no CDN dependency.
 _LUCIDE_ICONS = {
@@ -1492,7 +1493,7 @@ a { color: var(--accent); }
 .switch input:disabled + .track { opacity: .6; }
 .empty-state { padding: 28px 12px; text-align: center; color: var(--faint); font-size: 13px; border: 1px dashed var(--frame); border-radius: var(--radius); }
 .usage-records-container { max-height: calc(100vh - 220px); min-height: 160px; overflow: auto; border: 1px solid var(--line-strong); border-radius: var(--radius); }
-.usage-table { min-width: 1400px; table-layout: fixed; }
+.usage-table { min-width: 1280px; table-layout: fixed; }
 .usage-table th:nth-child(1) { width: 170px; }
 .usage-table th:nth-child(2) { width: 130px; }
 .usage-table th:nth-child(3) { width: 145px; }
@@ -1500,11 +1501,11 @@ a { color: var(--accent); }
 .usage-table th:nth-child(5) { width: 105px; }
 .usage-table th:nth-child(6) { width: 105px; }
 .usage-table th:nth-child(7) { width: 145px; }
-.usage-table th:nth-child(8) { width: 190px; }
-.usage-table th:nth-child(9) { width: 100px; }
-.usage-table th:nth-child(10) { width: 90px; }
-.usage-table th:nth-child(11) { width: 90px; }
-.usage-table th:nth-child(12) { width: 110px; }
+.usage-table th:nth-child(8) { width: 105px; }
+.usage-table th:nth-child(9) { width: 105px; }
+.usage-table th:nth-child(10) { width: 100px; }
+.usage-table th:nth-child(11) { width: 110px; }
+.usage-table th:nth-child(12) { width: 85px; }
 .usage-table td { overflow-wrap: anywhere; }
 .usage-table .usage-status { white-space: nowrap; }
 .usage-table .usage-meta { white-space: nowrap; }
@@ -1729,6 +1730,44 @@ def _status_badge() -> str:
     return '<span class="badge badge-none">\u672a\u767b\u5f55</span>'
 
 
+def _credit_display_text(credits: Any) -> str:
+    """Render a compact per-account allowance label for the server HTML."""
+
+    if not isinstance(credits, Mapping):
+        return "-"
+    billing_mode = str(credits.get("billing_mode") or "").strip().lower()
+    unit = str(credits.get("unit") or "").strip()
+    if billing_mode in {"currency", "tokens"}:
+        unlimited = bool(credits.get("unlimited"))
+        limit = credits.get("total_limit")
+        used = credits.get("used")
+        remaining = credits.get("remaining")
+
+        def amount(value: Any) -> str:
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return "--"
+            if billing_mode == "currency":
+                return f"¥{number:,.2f}"
+            return f"{int(round(number)):,} tokens"
+
+        if unlimited:
+            return "无限"
+        if used is not None and remaining is not None and limit is not None:
+            return f"剩 {amount(remaining)} / {amount(limit)}"
+        if limit is not None:
+            return f"额度 {amount(limit)}"
+        return "-"
+    if credits.get("unlimited"):
+        return "☆ 无限"
+    if credits.get("remaining") is not None:
+        remaining = float(credits["remaining"])
+        limit = float(credits.get("total_limit") or 0)
+        return f"剩{remaining:.2f}/总{limit:.2f}"
+    return "-"
+
+
 def _web_login_html() -> str:
     s = auth.get_auth()
     client_id = TRAE_CLIENT_ID
@@ -1742,40 +1781,52 @@ def _web_login_html() -> str:
     reasoning_output = auth.get_reasoning_output_settings()
     enterprise_settings = auth.get_enterprise_settings()
     enterprise_on = bool(enterprise_settings.get("enabled"))
+    catalog_function = trae_client.client_catalog_function()
+    enterprise_accounts = [acc for acc in accounts if _is_enterprise_account_record(acc)]
+    enterprise_ui = bool(enterprise_accounts)
+    credit_label = "企业席位额度" if enterprise_ui else "通用积分"
+    credit_used_label = "已用额度" if enterprise_ui else "已用积分"
+    credit_refresh_label = "刷新企业额度" if enterprise_ui else "刷新积分"
+    usage_credit_label = "席位额度消耗" if enterprise_ui else "消耗积分"
 
     # Header status chips; the active-user chip is updated in place by JS.
     upstream_label = (
-        "enterprise / raw"
-        if enterprise_on
-        else AUTO_ROUTE_MODE if auto_route_on else _current_upstream_mode()
+        f"TRAE · {catalog_function}"
+        if catalog_function
+        else (
+            "enterprise / raw"
+            if enterprise_on
+            else AUTO_ROUTE_MODE if auto_route_on else _current_upstream_mode()
+        )
     )
+    channel_label = "通道" if catalog_function else "上游"
     status_html = f"""
     <div class="status-chips">
       {_status_badge()}
       <span id="active-user-id" class="chip chip-user"{' hidden' if not state.user_id else ''}>{f'用户: {html_mod.escape(state.user_id)}' if state.user_id else ''}</span>
       <span class="chip" title="凭据来源"><span class="chip-key">源</span><code>{html_mod.escape(state.source)}</code></span>
-      <span class="chip" title="当前上游模式"><span class="chip-key">上游</span><code>{html_mod.escape(upstream_label)}</code></span>
+      <span class="chip" title="当前模型通道"><span class="chip-key">{channel_label}</span><code>{html_mod.escape(upstream_label)}</code></span>
       <span class="chip"><span class="chip-key">轮询</span><code>{'开' if polling.get('enabled') else '关'}</code></span>
     </div>"""
 
     # Consumption history is rendered in its own panel below the account list.
-    usage_records_html = """
+    usage_records_html = f"""
     <div id="usage-records-container" class="usage-records-container">
       <table class="usage-table">
         <thead>
           <tr>
             <th>时间</th>
             <th>账号</th>
-            <th>产品 / 端点</th>
             <th>模型</th>
             <th>思考强度</th>
             <th>上下文模式</th>
             <th>Max 模式</th>
             <th>Tool 参数</th>
-            <th class="numeric">Tokens（入 / 出 / 总）</th>
-            <th class="numeric">消耗积分</th>
+            <th class="numeric">输入</th>
+            <th class="numeric">缓存命中</th>
+            <th class="numeric">输出</th>
+            <th class="numeric">{usage_credit_label}</th>
             <th>状态</th>
-            <th>链路</th>
           </tr>
         </thead>
         <tbody id="usage-records-body"></tbody>
@@ -1784,6 +1835,7 @@ def _web_login_html() -> str:
     </div>"""
 
     ic = {name: _icon(name) for name in _LUCIDE_ICONS}
+    enterprise_credit_summary = _enterprise_credit_summary(accounts)
 
     # 账号列表
     rows = ""
@@ -1818,34 +1870,25 @@ def _web_login_html() -> str:
         uid = html_mod.escape(acc.get("user_id") or acc.get("id") or "")
         expires = html_mod.escape((acc.get("expires") or "")[:16])
         account_credits = acc.get("account_credits") or {}
+        is_enterprise_account = _is_enterprise_account_record(acc)
+        if is_enterprise_account and not account_credits.get("enterprise"):
+            credits_text = "读取中…"
+        else:
+            credits_text = _credit_display_text(account_credits)
         if account_credits.get("unlimited"):
-            credits_text = "☆ 无限"
             stat_unlimited = True
         elif account_credits.get("remaining") is not None:
             remaining = float(account_credits["remaining"])
-            credits_text = f"剩{remaining:.2f}/总{float(account_credits.get('total_limit') or 0):.2f}"
             stat_remaining += remaining
             stat_known = True
-        else:
-            credits_text = "-"
-        checked_in = acc.get("checked_in")
-        if checked_in is True:
-            checkin_badge = '<span class="badge badge-ok">已签到</span>'
-            stat_checked += 1
-        elif checked_in is False:
-            checkin_badge = '<span class="badge badge-active">未签到</span>'
-        else:
-            checkin_badge = '<span class="badge badge-none">未知</span>'
         valid_flag = "1" if acc.get("is_valid") else "0"
         rows += f"""<tr id="row-{aid}" class="{active_row}" data-account-id="{aid}" data-valid="{valid_flag}" data-model-enabled="{'1' if model_enabled else '0'}">
           <td><div class="acct-cell"><strong id="label-{aid}">{label}</strong><small class="row-subtitle mono">{uid}</small></div></td>
           <td class="status-cell">{st}{act}</td>
           <td class="muted-cell">{expires}</td>
           <td class="numeric"><span id="general-credits-{aid}" class="credit-value">{credits_text}</span></td>
-          <td><span id="checkin-{aid}" class="checkin-state">{checkin_badge}</span><small id="checkin-detail-{aid}" class="row-subtitle"></small></td>
-          <td class="model-toggle-cell"><div id="model-state-wrap-{aid}" class="model-toggle-state">{model_badge}</div><label class="switch account-model-switch" title="仅控制模型请求，不影响签到"><input type="checkbox" data-action="model-toggle" onchange="markAccountModelDirty('{aid}', this)" aria-label="启用账号模型请求"{model_checked}><span class="track"></span></label></td>
+          <td class="model-toggle-cell"><div id="model-state-wrap-{aid}" class="model-toggle-state">{model_badge}</div><label class="switch account-model-switch" title="仅控制模型请求"><input type="checkbox" data-action="model-toggle" onchange="markAccountModelDirty('{aid}', this)" aria-label="启用账号模型请求"{model_checked}><span class="track"></span></label></td>
           <td class="row-actions">
-            <button class="icon-btn" data-action="checkin" onclick="checkinAccount('{aid}')" title="签到" aria-label="签到">{ic['calendar-check']}</button>
             <button class="icon-btn" data-action="switch-account" onclick="switchAccount('{aid}')" title="切换为当前账号" aria-label="切换为当前账号"{switch_disabled}>{ic['arrow-left-right']}</button>
             <button class="icon-btn danger" onclick="removeAccount('{aid}')" title="删除账号" aria-label="删除账号">{ic['trash-2']}</button>
           </td>
@@ -1853,7 +1896,7 @@ def _web_login_html() -> str:
     if accounts:
         accounts_html = f"""<div class="table-wrap">
           <table class="acct-table">
-            <thead><tr><th>账号</th><th>状态</th><th>有效期</th><th class="numeric">通用积分</th><th>签到状态</th><th>模型请求</th><th class="actions-col">操作</th></tr></thead>
+            <thead><tr><th>账号</th><th>状态</th><th>有效期</th><th class="numeric">{credit_label}</th><th>模型请求</th><th class="actions-col">操作</th></tr></thead>
             <tbody>{rows}</tbody>
           </table>
         </div>"""
@@ -1863,12 +1906,33 @@ def _web_login_html() -> str:
     # handles an account list that becomes populated later.
     toolbar_hidden = "" if accounts else " hidden"
     stat_total = len(accounts)
-    if stat_unlimited:
+    if enterprise_credit_summary:
+        stat_credits = _credit_display_text({
+            "billing_mode": "currency"
+            if enterprise_credit_summary.get("unit") == "CNY"
+            else "tokens",
+            "unit": enterprise_credit_summary.get("unit"),
+            "total_limit": enterprise_credit_summary.get("limit"),
+            "used": enterprise_credit_summary.get("used"),
+            "remaining": enterprise_credit_summary.get("remaining"),
+            "unlimited": enterprise_credit_summary.get("unlimited"),
+        })
+        if enterprise_credit_summary.get("used_known"):
+            try:
+                stat_credits_used = f"¥{float(enterprise_credit_summary.get('used') or 0):,.2f}" if enterprise_credit_summary.get("unit") == "CNY" else str(enterprise_credit_summary.get("used"))
+            except (TypeError, ValueError):
+                stat_credits_used = "--"
+        else:
+            stat_credits_used = "--"
+    elif stat_unlimited:
         stat_credits = "无限"
+        stat_credits_used = "-"
     elif stat_known:
         stat_credits = f"{stat_remaining:.2f}"
+        stat_credits_used = "-"
     else:
         stat_credits = "-"
+        stat_credits_used = "-"
 
     logout_btn = ''
     if state.token:
@@ -2046,16 +2110,34 @@ def _web_login_html() -> str:
     endpoint_disabled_attr = (
         ' disabled aria-disabled="true"' if endpoint_locked else ' aria-disabled="false"'
     )
-    auto_checkin = auth.get_auto_checkin_settings()
-    auto_checkin_checked = 'checked' if auto_checkin.get('enabled') else ''
-    auto_checkin_time = html_mod.escape(auto_checkin.get('time') or '08:30')
     poll_pill = ' on' if polling.get('enabled') else ''
     auto_route_pill = ' on' if auto_route_on else ''
     max_pill = ' on' if max_settings.get('enabled') else ''
-    auto_checkin_pill = ' on' if auto_checkin.get('enabled') else ''
-    auto_checkin_state_text = (
-        f"每天 {auto_checkin_time} 自动签到" if auto_checkin.get('enabled') else '已关闭'
+    native_catalog_function = trae_client.client_catalog_function()
+    native_client_mode = bool(native_catalog_function)
+    native_client_hidden = " hidden" if native_client_mode else ""
+    native_client_visible = "" if native_client_mode else " hidden"
+    native_client_description = (
+        f"模型目录来自当前 TRAE 客户端的 {native_catalog_function} 分组，与客户端模型菜单一致"
+        if native_client_mode
+        else "TraeCode：Solo / IDE · TraeWork：Work · 同一模型可出现在多个端点目录中"
     )
+    if native_client_mode:
+        conn_endpoint_label = "当前 TRAE 客户端模型通道"
+        conn_endpoint_options_html = (
+            f'<option value="ide">TRAE 客户端 · '
+            f'{html_mod.escape(native_catalog_function)}</option>'
+        )
+    else:
+        conn_endpoint_label = "指定上游（测试期间禁止跨端点回落）"
+        conn_endpoint_options_html = (
+            '<option value="auto-route">自动路由（工具或图片 IDE Agent / 文字 Remote）</option>'
+            '<option value="remote">Remote / chat_sessions</option>'
+            '<option value="work">TraeWork / chat_sessions（Work tier）</option>'
+            '<option value="solo">TraeCode Solo / llm_raw_chat</option>'
+            '<option value="ide">TraeCode IDE / llm_raw_chat</option>'
+            '<option value="raw">企业版 / llm_raw_chat</option>'
+        )
 
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -2091,7 +2173,7 @@ def _web_login_html() -> str:
   </div>
   <nav class="nav-list" role="tablist" aria-label="功能导航">
     <button class="nav-item active" role="tab" data-tab="overview" data-title="概览" onclick="switchTab('overview')">{ic['layout-dashboard']}<span>概览</span></button>
-    <button class="nav-item" role="tab" data-tab="accounts" data-title="账号与签到" onclick="switchTab('accounts')">{ic['users']}<span>账号与签到</span></button>
+    <button class="nav-item" role="tab" data-tab="accounts" data-title="账号与额度" onclick="switchTab('accounts')">{ic['users']}<span>账号与额度</span></button>
     <button class="nav-item" role="tab" data-tab="usage" data-title="消费记录" onclick="switchTab('usage')">{ic['receipt']}<span>消费记录</span></button>
     <button class="nav-item" role="tab" data-tab="settings" data-title="轮询与设置" onclick="switchTab('settings')">{ic['sliders-horizontal']}<span>轮询与设置</span></button>
     <button class="nav-item" role="tab" data-tab="models" data-title="模型测试" onclick="switchTab('models')">{ic['activity']}<span>模型测试</span></button>
@@ -2148,12 +2230,11 @@ def _web_login_html() -> str:
     <div><dt>{ic['shield-check']}登录凭据</dt><dd id="ov-token">--</dd></div>
     <div><dt>{ic['server']}版本</dt><dd id="ov-version">v{APP_VERSION}</dd></div>
     <div><dt>{ic['activity']}运行时长</dt><dd id="ov-uptime">--</dd></div>
-    <div><dt>{ic['arrow-left-right']}上游端点</dt><dd id="ov-upstream">--</dd></div>
+    <div><dt>{ic['arrow-left-right']}模型通道</dt><dd id="ov-upstream">--</dd></div>
     <div><dt>{ic['refresh-cw']}多账号轮询</dt><dd id="ov-polling">--</dd></div>
     <div><dt>{ic['zap']}1M 上下文</dt><dd id="ov-max">--</dd></div>
-    <div><dt>{ic['calendar-check']}自动签到</dt><dd id="ov-autocheckin">--</dd></div>
     <div><dt>{ic['list']}进行中请求</dt><dd id="ov-inflight">--</dd></div>
-  <div><dt>{ic['coins']}剩余通用积分</dt><dd id="ov-credits">--</dd><dd class="stat-sub" id="ov-credits-meta">等待校准</dd></div>
+  <div><dt>{ic['coins']}{credit_label}</dt><dd id="ov-credits">--</dd><dd class="stat-sub" id="ov-credits-meta">等待读取</dd></div>
   </dl>
 </section>
 </div>
@@ -2164,7 +2245,7 @@ def _web_login_html() -> str:
   </div>
   <div class="day-wrap">
     <table class="day-table">
-      <thead><tr><th>日期</th><th>请求</th><th>失败</th><th>输入</th><th>输出</th><th>缓存</th><th>总计</th><th>Max 请求/生效</th><th>Tool 请求/调用</th><th>积分</th></tr></thead>
+      <thead><tr><th>日期</th><th>请求</th><th>失败</th><th>输入</th><th>输出</th><th>缓存</th><th>总计</th><th>Max 请求/生效</th><th>Tool 请求/调用</th><th>消耗</th></tr></thead>
       <tbody id="ov-days-body"></tbody>
       <tfoot><tr id="ov-days-foot"></tr></tfoot>
     </table>
@@ -2178,28 +2259,26 @@ def _web_login_html() -> str:
 <dl class="stats" aria-label="账号概览">
   <div class="stat"><dt>{ic['users']}账号</dt><dd id="stat-total">{stat_total}</dd></div>
   <div class="stat"><dt>{ic['shield-check']}有效</dt><dd id="stat-valid">{stat_valid}</dd></div>
-  <div class="stat"><dt>{ic['check-check']}今日已签到</dt><dd id="stat-checked">{stat_checked}</dd></div>
-  <div class="stat"><dt>{ic['coins']}剩余通用积分</dt><dd id="stat-credits">{stat_credits}</dd><dd class="stat-sub" id="stat-credits-meta">等待校准</dd></div>
+  <div class="stat"><dt>{ic['coins']}{credit_label}</dt><dd id="stat-credits">{stat_credits}</dd><dd class="stat-sub" id="stat-credits-meta">等待读取</dd></div>
+  <div class="stat"><dt>{ic['activity']}{credit_used_label}</dt><dd id="stat-credits-used">{stat_credits_used}</dd><dd class="stat-sub" id="stat-credits-used-meta">企业控制台口径</dd></div>
 </dl>
 <section class="panel-card" aria-label="账号列表">
   <div class="section-head">
-    <div><div class="section-title">账号列表</div><span id="checkin-summary" class="section-meta">{stat_total} 个账号</span><span id="checkin-updated" class="section-meta"></span></div>
+    <div><div class="section-title">账号列表</div><span id="account-summary" class="section-meta">{stat_total} 个账号</span><span id="credits-updated" class="section-meta"></span></div>
     <div class="toolbar account-toolbar"{toolbar_hidden} aria-live="polite">
-      <span id="checkin-busy" class="busy-indicator" role="status" aria-live="polite">正在处理...</span>
-      <button class="btn btn-secondary btn-sm" id="checkin-status-refresh-btn" onclick="checkinRefreshAll()">{ic['refresh-cw']}查询签到状态</button>
-      <button class="btn btn-secondary btn-sm" id="credits-refresh-btn" onclick="creditsRefreshAll()">{ic['coins']}查询全部积分</button>
-      <span id="credits-calibration-state" class="credit-calibration" role="status" aria-live="polite">等待校准</span>
-      <button class="btn btn-primary btn-sm" id="checkin-claim-btn" onclick="checkinClaimAll()">{ic['calendar-check']}一键轮询签到</button>
+      <span id="credit-busy" class="busy-indicator" role="status" aria-live="polite">正在读取额度...</span>
+      <button class="btn btn-secondary btn-sm" id="credits-refresh-btn" onclick="creditsRefreshAll()">{ic['coins']}{credit_refresh_label}</button>
+      <span id="credits-calibration-state" class="credit-calibration" role="status" aria-live="polite">等待读取</span>
       <button class="btn btn-secondary btn-sm" id="account-model-save-btn" onclick="saveAccountModelSettings()" disabled>{ic['save']}保存模型开关</button>
     </div>
   </div>
   {accounts_html}
   <div class="account-msgs">
     <div id="account-msg" class="msg" role="status" aria-live="polite"></div>
-    <div id="checkin-msg" class="msg" role="status" aria-live="polite"></div>
+    <div id="credits-msg" class="msg" role="status" aria-live="polite"></div>
   </div>
 </section>
-<div class="panel-grid cols-2">
+<div class="panel-grid">
 <section class="panel-card" aria-labelledby="login-title">
   <div class="section-head"><div class="section-title" id="login-title">授权登录</div></div>
   <ol class="login-steps">
@@ -2246,33 +2325,6 @@ def _web_login_html() -> str:
     </form>
   </details>
 </section>
-<section class="panel-card" id="auto-checkin-panel" aria-labelledby="auto-checkin-title">
-  <div class="section-head">
-    <div class="section-title" id="auto-checkin-title">自动签到</div>
-    <span id="auto-checkin-state" class="state-pill{auto_checkin_pill}">{auto_checkin_state_text}</span>
-  </div>
-  <div class="switch-row">
-    <div class="switch-text"><strong>定时签到</strong><span>每天按设定时间依次签到所有账号，已签到账号自动跳过</span></div>
-    <label class="switch" title="启用定时签到">
-      <input type="checkbox" id="auto-checkin-toggle" {auto_checkin_checked} onchange="markAutoCheckinDirty()" aria-label="启用定时签到"><span class="track"></span>
-    </label>
-  </div>
-  <div class="schedule-row">
-    <label class="time-field" for="auto-checkin-time">每天（北京时间）
-      <input class="control" type="time" id="auto-checkin-time" value="{auto_checkin_time}" step="60" required oninput="markAutoCheckinDirty()">
-    </label>
-    <div class="toolbar">
-      <button class="btn btn-primary btn-sm" id="auto-checkin-save-btn" onclick="saveAutoCheckin()" disabled>{ic['save']}保存</button>
-      <button class="btn btn-secondary btn-sm" id="auto-checkin-run-btn" onclick="runAutoCheckinNow()" title="立即按顺序签到所有未签到账号，已签到账号自动跳过">{ic['play']}立即执行</button>
-    </div>
-  </div>
-  <dl class="schedule-status">
-    <div><dt>下次执行</dt><dd id="auto-checkin-next">-</dd></div>
-    <div><dt>上次执行</dt><dd id="auto-checkin-last">-</dd></div>
-    <div><dt>上次结果</dt><dd id="auto-checkin-result">-</dd></div>
-  </dl>
-  <div id="auto-checkin-msg" class="msg" role="status" aria-live="polite"></div>
-</section>
 </div>
 </div>
 </div>
@@ -2281,6 +2333,7 @@ def _web_login_html() -> str:
 <div class="panel-grid">
 <div class="panel-card" id="usage-panel">
   <div class="section-head"><div class="section-title">消费记录</div><span id="usage-updated" class="section-meta"></span></div>
+  <p class="section-desc">输入、缓存命中与输出来自上游 <code>token_usage</code>；单次席位消耗以企业控制台账单为准，未回传时显示「官方未回传」，不会用 0 代替。</p>
   <div id="usage-msg" class="msg" role="status" aria-live="polite"></div>
   {usage_records_html}
 </div>
@@ -2301,7 +2354,7 @@ def _web_login_html() -> str:
     <div class="switch-text"><strong>轮询模式</strong></div>
     <div class="segmented" role="radiogroup" aria-label="轮询模式">
       <label><input type="radio" name="poll-mode" value="round-robin" onchange="markPollingDirty()" {poll_mode_rr}><span>顺序轮询</span></label>
-      <label><input type="radio" name="poll-mode" value="credit-priority" onchange="markPollingDirty()" {poll_mode_cp}><span>积分优先</span></label>
+      <label><input type="radio" name="poll-mode" value="credit-priority" onchange="markPollingDirty()" {poll_mode_cp}><span>额度优先</span></label>
     </div>
   </div>
   <p id="poll-status" class="field-note">当前账号数: {polling.get('account_count', 0)}，轮询: {'开' if polling.get('enabled') else '关'}</p>
@@ -2310,7 +2363,7 @@ def _web_login_html() -> str:
   </div>
   <div id="poll-msg" class="msg" role="status" aria-live="polite"></div>
 </div>
-<div class="panel-card">
+<div class="panel-card" id="upstream-panel"{native_client_hidden}>
   <div class="section-head">
     <div class="section-title">上游端点</div>
     <span id="endpoint-lock-state" class="state-pill{endpoint_lock_pill}">{endpoint_lock_text}</span>
@@ -2357,7 +2410,7 @@ def _web_login_html() -> str:
   </div>
   <div id="relay-service-msg" class="msg"></div>
 </div>
-<div class="panel-card" id="auto-route-panel">
+<div class="panel-card" id="auto-route-panel"{native_client_hidden}>
   <div class="section-head">
     <div class="section-title">自动路由</div>
     <span id="auto-route-state" class="state-pill{auto_route_pill}">{auto_route_state_text}</span>
@@ -2389,7 +2442,7 @@ def _web_login_html() -> str:
   </div>
   <div id="reasoning-output-msg" class="msg" role="status" aria-live="polite"></div>
 </div>
-<div class="panel-card" id="enterprise-panel">
+<div class="panel-card" id="enterprise-panel"{native_client_hidden}>
   <div class="section-head">
     <div class="section-title">企业版入口</div>
     <span id="enterprise-state" class="state-pill{enterprise_pill}">{enterprise_state_text}</span>
@@ -2447,15 +2500,8 @@ def _web_login_html() -> str:
       <textarea id="conn-models" rows="2" placeholder="glm-5.3, DeepSeek-V4-Pro-Official"></textarea>
     </div>
     <div class="form-group">
-      <label for="conn-endpoint">指定上游（测试期间禁止跨端点回落）</label>
-    <select id="conn-endpoint">
-        <option value="auto-route">自动路由（工具或图片 IDE Agent / 文字 Remote）</option>
-        <option value="remote">Remote / chat_sessions</option>
-        <option value="work">TraeWork / chat_sessions（Work tier）</option>
-        <option value="solo">TraeCode Solo / llm_raw_chat</option>
-        <option value="ide">TraeCode IDE / llm_raw_chat</option>
-        <option value="raw">企业版 / llm_raw_chat</option>
-      </select>
+      <label for="conn-endpoint">{conn_endpoint_label}</label>
+    <select id="conn-endpoint">{conn_endpoint_options_html}</select>
     </div>
   </div>
   <div class="form-group">
@@ -2500,8 +2546,8 @@ def _web_login_html() -> str:
     <div><div class="section-title" id="model-list-title">模型列表</div><span id="model-list-meta" class="section-meta">尚未加载</span></div>
     <button class="btn btn-secondary btn-sm" id="models-refresh-btn" onclick="refreshModels()">{ic['refresh-cw']}刷新模型列表</button>
   </div>
-  <p class="section-desc">TraeCode：Solo / IDE · TraeWork：Work · 同一模型可出现在多个端点目录中</p>
-  <div class="model-list-grid">
+  <p class="section-desc" id="model-list-desc">{html_mod.escape(native_client_description)}</p>
+  <div class="model-list-grid"{native_client_hidden}>
     <section class="model-column" aria-labelledby="models-col-remote-title">
       <div class="model-column-head"><span class="model-column-title" id="models-col-remote-title">Remote</span><span class="model-column-count" id="models-count-remote">0</span></div>
       <div class="model-column-body" id="models-col-remote"><div class="model-column-empty">尚未加载</div></div>
@@ -2513,6 +2559,12 @@ def _web_login_html() -> str:
     <section class="model-column" aria-labelledby="models-col-traework-title">
       <div class="model-column-head"><span class="model-column-title" id="models-col-traework-title">TraeWork</span><span class="model-column-count" id="models-count-traework">0</span></div>
       <div class="model-column-body" id="models-col-traework"><div class="model-column-empty">尚未加载</div></div>
+    </section>
+  </div>
+  <div id="models-client-panel" class="model-list-grid"{native_client_visible}>
+    <section class="model-column" style="grid-column:1/-1">
+      <div class="model-column-head"><span class="model-column-title">TRAE 客户端模型</span><span class="model-column-count" id="models-count-client">0</span></div>
+      <div class="model-column-body" id="models-col-client"><div class="model-column-empty">尚未加载</div></div>
     </section>
   </div>
   <div id="models-fallback" class="model-fallback" hidden>
@@ -2555,6 +2607,7 @@ function switchTab(name){{
   try{{ history.replaceState(null,'','#'+name); }}catch(e){{}}
   syncSelection();
   if(name==='overview') refreshOverview();
+  if(name==='accounts') creditsRefreshAll({{silent:true}});
   if(name==='model-list') refreshModels();
 }}
 // Sliding highlights for the nav and segmented controls. The first placement
@@ -2594,13 +2647,11 @@ function setStatePill(id,text,on){{
   el.textContent=text;
   el.classList.toggle('on',!!on);
 }}
-// Credit reconciliation state is intentionally kept separate from usage
-// rendering.  The server's ``remaining`` field is the effective balance
-// (official snapshot minus weighted, confirmed local debits); older servers
-// may only expose the historical ``remaining``/``total_limit`` pair.
+// Credit state is for the enterprise console seat allowance.  Consumer
+// account credits stay compatible when no enterprise account is present.
 var creditUiState={{
   accounts:Object.create(null),
-  meta:{{status:'unknown',reconciled_at:0,confidence:null,official_remaining:null,local_debit:null}},
+  summary:null,
   usageFingerprint:'',
   usageFingerprintReady:false,
   reconcileTimer:null,
@@ -2615,126 +2666,97 @@ function creditSnapshot(data){{
   if(!data||typeof data!=='object') return null;
   var raw=data.account_credits||data.credits||data;
   if(!raw||typeof raw!=='object') return null;
-  var out=Object.assign({{}},raw);
-  ['credits_reconciled_at','reconcile_status','reconcile_confidence','official_remaining','local_debit','credits_updated_at'].forEach(function(key){{
-    if(out[key]===undefined&&data[key]!==undefined) out[key]=data[key];
-  }});
-  return out;
-}}
-function creditStatusLabel(status){{
-  var value=String(status||'unknown').trim().toLowerCase();
-  if(value==='ok'||value==='verified'||value==='upstream') return '已校准';
-  if(value==='projected'||value==='weighted'||value==='usage_weighted') return '加权估算';
-  if(value==='stale'||value==='pending'||value==='settling') return '待校准';
-  if(value==='error'||value==='failed') return '校准失败';
-  return '等待校准';
-}}
-function creditStatusClass(status){{
-  var value=String(status||'unknown').trim().toLowerCase();
-  if(value==='ok'||value==='verified'||value==='upstream') return 'ok';
-  if(value==='projected'||value==='weighted'||value==='usage_weighted') return 'projected';
-  if(value==='stale'||value==='pending'||value==='settling') return 'stale';
-  if(value==='error'||value==='failed') return 'error';
-  return 'unknown';
+  return Object.assign({{}},raw);
 }}
 function creditTime(value){{
   var n=creditNumber(value);
   if(!n) return '';
-  // Upstream stores seconds; tolerate millisecond timestamps in custom
-  // adapters without showing an implausible 1970 date.
   if(n>100000000000) n=n/1000;
   try{{ return new Date(n*1000).toLocaleTimeString(); }}catch(e){{ return ''; }}
 }}
-function renderCreditCalibrationMeta(){{
-  var meta=creditUiState.meta||{{}};
-  var label=creditStatusLabel(meta.status);
-  var stamp=creditTime(meta.reconciled_at||meta.updated_at);
-  var confidence=creditNumber(meta.confidence);
-  var text=label+(stamp?' · '+stamp:'');
-  if(confidence!==null) text+=' · 置信 '+Math.round(Math.max(0,Math.min(1,confidence))*100)+'%';
-  var detail=[];
-  var official=creditNumber(meta.official_remaining);
-  var local=creditNumber(meta.local_debit);
-  if(official!==null) detail.push('官方 '+official.toFixed(2));
-  if(local!==null&&local>0) detail.push('待上游扣除 '+local.toFixed(2));
-  ['credits-calibration-state','stat-credits-meta','ov-credits-meta'].forEach(function(id){{
-    var el=document.getElementById(id);
-    if(!el) return;
-    el.textContent=text;
-    el.title=detail.join(' · ')||'总积分由上游快照与已确认消费加权校准';
-    if(el.classList){{ el.classList.remove('ok','projected','stale','error','unknown'); el.classList.add(creditStatusClass(meta.status)); }}
-  }});
+function fmtCreditAmount(value,unit){{
+  var n=creditNumber(value);
+  if(n===null) return '--';
+  if(unit==='CNY') return '¥'+n.toLocaleString('en-US',{{minimumFractionDigits:2,maximumFractionDigits:2}});
+  return fmtInt(Math.round(n));
 }}
-function updateCreditCalibrationMeta(data){{
-  if(!data||typeof data!=='object') return;
-  var meta=creditUiState.meta||{{}};
-  var source=data.accounts&&typeof data.accounts==='object'?data.accounts:data;
-  var status=source.credits_reconcile_status;
-  var stamp=source.credits_reconciled_at||source.credits_updated_at;
-  var confidence=source.credits_reconcile_confidence;
-  var official=source.credits_official_remaining;
-  var local=source.credits_local_debit;
-  if(status===undefined&&data.account_credits) status=data.account_credits.reconcile_status;
-  if(stamp===undefined&&data.account_credits) stamp=data.account_credits.credits_reconciled_at||data.account_credits.credits_updated_at;
-  if(confidence===undefined&&data.account_credits) confidence=data.account_credits.reconcile_confidence;
-  if(official===undefined&&data.account_credits) official=data.account_credits.official_remaining;
-  if(local===undefined&&data.account_credits) local=data.account_credits.local_debit;
-  if(status!==undefined&&status!==null&&status!=='') meta.status=status;
-  if(stamp!==undefined&&stamp!==null&&stamp!=='') meta.reconciled_at=stamp;
-  if(confidence!==undefined&&confidence!==null&&confidence!=='') meta.confidence=confidence;
-  if(official!==undefined&&official!==null&&official!=='') meta.official_remaining=official;
-  if(local!==undefined&&local!==null&&local!=='') meta.local_debit=local;
-  creditUiState.meta=meta;
-  renderCreditCalibrationMeta();
-}}
-function updateCreditCalibrationFromAccounts(accounts){{
-  if(!Array.isArray(accounts)||!accounts.length) return;
-  var latest=0, status='', confidenceTotal=0, confidenceWeight=0, officialTotal=0, localTotal=0;
-  var hasOfficial=false, hasLocal=false, successful=0;
-  accounts.forEach(function(account){{
-    var snap=creditSnapshot(account);
-    if(!snap) return;
-    var stamp=creditNumber(snap.credits_reconciled_at||account.credits_reconciled_at||snap.credits_updated_at||account.credits_updated_at);
-    if(stamp!==null) latest=Math.max(latest,stamp);
-    var accountStatus=snap.reconcile_status||account.credits_reconcile_status;
-    if(accountStatus) status=status||accountStatus;
-    var confidence=creditNumber(snap.reconcile_confidence||account.credits_reconcile_confidence);
+function creditValueText(snap){{
+  if(!snap||typeof snap!=='object') return '-';
+  var mode=String(snap.billing_mode||'').toLowerCase();
+  if(mode==='currency'||mode==='tokens'){{
+    var unit=snap.unit||snap.currency||'';
+    if(snap.unlimited) return '额度不限';
+    var limit=creditNumber(snap.total_limit);
+    var used=creditNumber(snap.used);
     var remaining=creditNumber(snap.remaining);
-    if(confidence!==null){{ var weight=Math.max(1,remaining===null?1:Math.abs(remaining)); confidenceTotal+=confidence*weight; confidenceWeight+=weight; }}
-    var official=creditNumber(snap.official_remaining);
-    if(official!==null){{ officialTotal+=official; hasOfficial=true; }}
-    var local=creditNumber(snap.local_debit);
-    if(local!==null){{ localTotal+=local; hasLocal=true; }}
-    if(!account.error) successful++;
-  }});
-  if(successful===0) return;
-  updateCreditCalibrationMeta({{
-    credits_reconciled_at:latest||null,
-    credits_reconcile_status:status||'ok',
-    credits_reconcile_confidence:confidenceWeight?confidenceTotal/confidenceWeight:null,
-    credits_official_remaining:hasOfficial?officialTotal:null,
-    credits_local_debit:hasLocal?localTotal:null
-  }});
+    if(limit===null) return '-';
+    if(used!==null&&remaining!==null) return '剩'+fmtCreditAmount(remaining,unit)+' / '+fmtCreditAmount(limit,unit);
+    return '额度 '+fmtCreditAmount(limit,unit);
+  }}
+  if(snap.unlimited) return '☆ 无限';
+  if(snap.remaining!==undefined&&snap.remaining!==null) return '剩'+Number(snap.remaining).toFixed(2)+'/总'+(snap.total_limit===undefined?'?':Number(snap.total_limit).toFixed(2));
+  return '-';
 }}
-// Overview numbers are derived from the rendered rows so every partial
-// refresh (single check-in, credits query, claim-all) keeps them in sync.
+function enterpriseCreditSummary(accounts){{
+  var rows=[];
+  (accounts||[]).forEach(function(account){{
+    var snap=creditSnapshot(account);
+    if(snap&&(snap.enterprise||snap.reconcile_source==='enterprise_console')) rows.push(snap);
+  }});
+  if(!rows.length) return null;
+  var unit=rows[0].unit||'CNY', limit=0, remaining=0, used=0, unlimited=false, usedKnown=true, remainingKnown=true, updated=0, reset=0, plan='', usageAvailable=true;
+  rows.forEach(function(snap){{
+    if(snap.unlimited) unlimited=true; else {{ var l=creditNumber(snap.total_limit); if(l!==null) limit+=l; }}
+    var u=creditNumber(snap.used); if(u===null) usedKnown=false; else used+=u;
+    var r=creditNumber(snap.remaining); if(r===null) remainingKnown=false; else remaining+=r;
+    var t=creditNumber(snap.credits_reconciled_at); if(t!==null) updated=Math.max(updated,t);
+    var rt=creditNumber(snap.reset_at); if(rt!==null) reset=Math.max(reset,rt);
+    if(!plan&&snap.plan_name) plan=snap.plan_name;
+    if(!snap.usage_available) usageAvailable=false;
+  }});
+  return {{mode:'enterprise',unit:unit,limit:unlimited?null:limit,used:usedKnown?used:null,remaining:(unlimited||!remainingKnown)?null:remaining,used_known:usedKnown,unlimited:unlimited,plan:plan,account_count:rows.length,updated_at:updated||null,reset_at:reset||null,usage_available:usageAvailable}};
+}}
+function creditSummaryText(summary){{
+  if(!summary) return '等待读取';
+  var unit=summary.unit||'';
+  var parts=[];
+  if(summary.unlimited) parts.push('额度不限');
+  else if(summary.limit!==null&&summary.limit!==undefined) parts.push('额度 '+fmtCreditAmount(summary.limit,unit));
+  if(summary.used_known&&summary.used!==null&&summary.used!==undefined) parts.push('已用 '+fmtCreditAmount(summary.used,unit));
+  else parts.push('官方用量未回传');
+  if(summary.plan) parts.push(summary.plan);
+  var stamp=creditTime(summary.updated_at);
+  if(stamp) parts.push(stamp);
+  return parts.join(' · ');
+}}
+function renderCreditSummary(){{
+  var summary=creditUiState.summary;
+  if(!summary) return;
+  var totalText=summary.unlimited?'不限':(summary.limit!==null&&summary.limit!==undefined?fmtCreditAmount(summary.limit,summary.unit):'--');
+  var usedText=summary.used_known&&summary.used!==null&&summary.used!==undefined?fmtCreditAmount(summary.used,summary.unit):'--';
+  var metaText=creditSummaryText(summary);
+  var setText=function(id,text,title){{
+    var el=document.getElementById(id); if(!el) return;
+    el.textContent=text;
+    if(title!==undefined) el.title=title;
+  }};
+  setText('stat-credits',totalText);
+  setText('stat-credits-meta',metaText);
+  setText('stat-credits-used',usedText);
+  setText('stat-credits-used-meta',summary.usage_available?'近期企业控制台官方用量':'企业控制台用量未回传');
+  setText('ov-credits',totalText,metaText);
+  setText('ov-credits-meta',metaText);
+  setText('credits-calibration-state',metaText);
+  var cal=document.getElementById('credits-calibration-state');
+  if(cal){{ cal.classList.remove('ok','projected','stale','error','unknown'); cal.classList.add(summary.usage_available?'ok':'stale'); }}
+  var updatedEl=document.getElementById('credits-updated');
+  if(updatedEl){{ var stamp=creditTime(summary.updated_at); updatedEl.textContent=stamp?'更新于 '+stamp:''; }}
+}}
 function refreshStats(){{
   var rows=Array.from(document.querySelectorAll('tr[data-account-id]'));
-  var checked=0, sum=0, known=false, unlimited=false;
-  rows.forEach(function(row){{
-    var st=row.querySelector('.checkin-state');
-    if(st&&st.textContent.trim()==='已签到') checked++;
-    var cv=row.querySelector('.credit-value');
-    var text=cv?cv.textContent:'';
-    if(text.indexOf('无限')>=0) unlimited=true;
-    var m=text.match(/剩(-?[0-9.]+)/);
-    if(m){{ sum+=Number(m[1]); known=true; }}
-  }});
   var set=function(id,v){{ var el=document.getElementById(id); if(el) el.textContent=v; }};
   set('stat-total',rows.length);
-  set('stat-checked',checked);
-  set('stat-credits',unlimited?'无限':(known?sum.toFixed(2):'-'));
-  renderCreditCalibrationMeta();
+  set('stat-valid',rows.filter(function(row){{ return row.getAttribute('data-valid')==='1'; }}).length);
 }}
 const state = {{ traceId: null, win: null }};
 let currentCodeVerifier = '';
@@ -2749,11 +2771,11 @@ async function buildAuthUrl() {{
   var cb = 'http://127.0.0.1:{listener_port}/authorize';
   var mid = randomHex(32), did = randomDigits(19), tid = state.traceId;
   var p = new URLSearchParams({{
-    login_version:'1',auth_from:'solo',login_channel:'native_ide',plugin_version:'2.3.24254',
+    login_version:'1',auth_from:'trae',login_channel:'native_ide',plugin_version:'2.3.116726',
     auth_type:'local',client_id:'{html_mod.escape(client_id)}',redirect:'0',login_trace_id:tid,
     auth_callback_url:cb,machine_id:mid,device_id:did,x_device_id:did,x_machine_id:mid,
     x_device_brand:'ASUS TUF Gaming A15 FA507RM_FA507RM',x_device_type:'windows',x_os_version:'Windows 10 Pro',x_env:'',
-    x_app_version:'3.3.65',x_app_type:'stable',hide_saas_login:'true',
+    x_app_version:'3.4.33',x_app_type:'stable',loginScope:'tob',hide_saas_login:'true',
   }});
   return '{auth_url}?'+p.toString();
 }}
@@ -3010,8 +3032,11 @@ function usageCreditFingerprint(records){{
     var amount=creditNumber(record.credits_consumed);
     var source=String(record.credits_source||'').toLowerCase();
     var status=String(record.status||'completed').toLowerCase();
-    if(amount===null||amount<=0||status==='error'||status==='cancelled'||source==='pending'||source==='unavailable'||source==='unknown') return '';
-    return String(record.request_id||record.id||record.timestamp||'')+'='+amount.toFixed(4)+'@'+String(record.account_id||'');
+    if(status==='error'||status==='cancelled') return '';
+    var settled=amount!==null&&amount>0&&source!=='pending'&&source!=='unavailable'&&source!=='unknown';
+    var id=String(record.request_id||record.id||record.timestamp||'');
+    if(!id) return '';
+    return id+'='+(settled?amount.toFixed(4):'usage')+'@'+String(record.account_id||'');
   }}).filter(Boolean).join('|');
 }}
 function scheduleUsageCreditCalibration(records){{
@@ -3056,37 +3081,53 @@ async function refreshUsage() {{
         var when=stamp?new Date(stamp*1000).toLocaleString():'--';
         var account=record.account_id?String(record.account_id).slice(-12):'--';
         var model=record.model||'--';
-         var route=usageRouteMeta(record);
-         var reasoning=usageReasoningMeta(record);
-         var context=usageContextMeta(record);
-         var maxMode=usageMaxMeta(record);
-         var tool=usageToolMeta(record);
-         var transport=usageTransportMeta(record);
+        var reasoning=usageReasoningMeta(record);
+        var context=usageContextMeta(record);
+        var maxMode=usageMaxMeta(record);
+        var tool=usageToolMeta(record);
         var input=Number(record.input_tokens!==undefined?record.input_tokens:(record.prompt_tokens||0));
         var output=Number(record.output_tokens!==undefined?record.output_tokens:(record.completion_tokens||0));
+        var cached=Number(record.cached_tokens||0);
         var total=Number(record.total_tokens!==undefined?record.total_tokens:(input+output));
-        var tokenText=record.tokens_source==='unknown'?'--':(input+' / '+output+' / '+total);
+        var tokensUnknown=record.tokens_source==='unknown';
+        var inputText=tokensUnknown?'--':fmtInt(input);
+        var cacheText=tokensUnknown?'--':fmtInt(cached);
+        var outputText=tokensUnknown?'--':fmtInt(output);
+        var cacheRate=fmtPct(cached,input);
         var source=record.credits_source||'unknown';
         var credits=record.credits_consumed;
-        var creditText=credits===null||credits===undefined
-          ?(source==='pending'?'结算中':'--')
-          :Number(credits).toFixed(2);
+        var creditText;
+        var creditTitle=source;
+        if(credits===null||credits===undefined) {{
+          if(source==='pending'){{ creditText='结算中'; creditTitle='等待上游结算'; }}
+          else if(source==='unavailable'){{ creditText='官方未回传'; creditTitle='企业控制台未回传本次用量'; }}
+          else{{ creditText='--'; creditTitle='未记录消耗来源'; }}
+        }} else if(Number(credits)===0 && source==='snapshot_delta') {{
+          // Old builds could only difference consumer credits, which never
+          // changed for enterprise seats. Do not present that zero as proof
+          // of a free request.
+          creditText='--';
+          creditTitle='旧版快照无法确认单次消耗';
+        }} else {{
+          var creditUnit=record.credits_unit==='CNY'?'¥':'';
+          creditText=creditUnit+(Math.abs(Number(credits))<0.01?Number(credits).toFixed(4):Number(credits).toFixed(2));
+        }}
         var status=record.status||'completed';
         var statusText=status==='completed'?'完成':(status==='cancelled'?'已取消':(status==='error'?'失败':status));
         var badge=status==='completed'?'badge-ok':(status==='error'?'badge-expired':'badge-none');
         return '<tr>'
           + '<td>'+escapeHtml(when)+'</td>'
           + '<td><code>'+escapeHtml(account)+'</code></td>'
-          + '<td class="usage-meta usage-route'+(route.unknown?' unknown':'')+'" title="'+escapeHtml(route.title)+'">'+route.text+'</td>'
           + '<td class="usage-model-cell"><div title="'+escapeHtml(model)+'">'+escapeHtml(model)+'</div><div class="usage-model-flags">'+usageModelFlags(maxMode,tool)+'</div></td>'
           + '<td class="usage-meta'+(reasoning.unknown?' unknown':'')+'" title="'+escapeHtml(reasoning.title)+'">'+reasoning.text+'</td>'
           + '<td class="usage-meta'+(context.unknown?' unknown':'')+'" title="'+escapeHtml(context.title)+'">'+escapeHtml(context.text)+'</td>'
           + '<td class="usage-meta'+(maxMode.unknown?' unknown':'')+'" title="'+escapeHtml(maxMode.title)+'">'+escapeHtml(maxMode.text)+'</td>'
           + '<td class="usage-meta usage-tool'+(tool.unknown?' unknown':'')+'" title="'+escapeHtml(tool.title)+'">'+escapeHtml(tool.text)+'</td>'
-          + '<td class="numeric">'+escapeHtml(tokenText)+'</td>'
-          + '<td class="numeric" title="'+escapeHtml(source)+'">'+escapeHtml(creditText)+'</td>'
+          + '<td class="numeric" title="输入 '+escapeHtml(inputText)+' tokens（含缓存）">'+escapeHtml(inputText)+'</td>'
+          + '<td class="numeric" title="缓存命中率 '+escapeHtml(cacheRate)+'">'+escapeHtml(cacheText)+'</td>'
+          + '<td class="numeric" title="输出 '+escapeHtml(outputText)+' tokens · 总计 '+fmtInt(total)+'">'+escapeHtml(outputText)+'</td>'
+          + '<td class="numeric" title="'+escapeHtml(creditTitle)+'">'+escapeHtml(creditText)+'</td>'
           + '<td class="usage-status"><span class="badge '+badge+'">'+escapeHtml(statusText)+'</span></td>'
-          + '<td class="usage-meta usage-transport"'+(transport?(' title="'+escapeHtml(transport.title)+'"'):'')+'>'+(transport?escapeHtml(transport.text):'--')+'</td>'
           + '</tr>';
       }}).join('');
     }}
@@ -3166,19 +3207,22 @@ function renderOverview(){{
   setOv('ov-today',fmtCompact(td.total_tokens),fmtInt(td.total_tokens));
   setOv('ov-today-sub',fmtInt(td.requests)+' 次请求'+(td.failed?' · '+td.failed+' 失败':''));
   setOv('ov-accounts',a.valid+' / '+a.total);
-  setOv('ov-accounts-sub','今日签到 '+a.checked_in+' / '+a.total);
+  setOv('ov-accounts-sub',a.enterprise_credits&&a.enterprise_credits.plan?a.enterprise_credits.plan:'已启用账号');
   setOvPill('ov-token',s.token_ok,s.token_ok?'有效':'失效');
   setOv('ov-version','v'+s.version);
   setOv('ov-uptime',fmtUptime(s.uptime_seconds));
-  setOv('ov-upstream',s.enterprise&&s.enterprise.enabled?'企业版 / raw':(s.auto_route?'自动路由':s.upstream_mode));
-  setOvPill('ov-polling',s.polling,s.polling?(s.polling_mode==='credit-priority'?'积分优先':'顺序轮询'):'关');
+  setOv('ov-upstream',s.client_catalog_function?('TRAE 客户端 · '+s.client_catalog_function):(s.enterprise&&s.enterprise.enabled?'企业版 / raw':(s.auto_route?'自动路由':s.upstream_mode)));
+  setOvPill('ov-polling',s.polling,s.polling?(s.polling_mode==='credit-priority'?'额度优先':'顺序轮询'):'关');
   setOvPill('ov-max',s.max_mode,s.max_mode?'开':'关');
-  var ac=s.auto_checkin||{{}};
-  setOvPill('ov-autocheckin',ac.enabled,ac.enabled?('每日 '+(ac.time||'')):'关');
   setOv('ov-inflight',String(s.in_flight||0));
-  var cr=a.credits_remaining;
-  setOv('ov-credits',cr==='unlimited'?'无限':(cr===null||cr===undefined?'--':Number(cr).toFixed(2)));
-  updateCreditCalibrationMeta(a);
+  if(a.enterprise_credits){{
+    creditUiState.summary=a.enterprise_credits;
+    renderCreditSummary();
+  }}else{{
+    var cr=a.credits_remaining;
+    setOv('ov-credits',cr==='unlimited'?'无限':(cr===null||cr===undefined?'--':Number(cr).toFixed(2)));
+    setOv('ov-credits-meta',a.credits_reconcile_status==='ok'?'通用积分已校准':'通用积分');
+  }}
   renderOverviewChart();
   renderOverviewDays();
   showOverviewDay(ovDay);
@@ -3242,7 +3286,7 @@ function renderOverviewDays(){{
       +'<td>'+fmtInt(r.total_tokens)+'</td>'
       +'<td>'+fmtInt(r.max_mode_requests||0)+' / '+fmtInt(r.max_mode_enabled_requests||0)+'</td>'
       +'<td>'+fmtInt(r.tool_requests||0)+' / '+fmtInt(r.tool_calls||0)+'</td>'
-      +'<td>'+Number(r.credits||0).toFixed(2)+'</td>'
+      +'<td>'+(Number(r.credits||0)>0?Number(r.credits).toFixed(2):'--')+'</td>'
       +'</tr>';
   }}).join(''):'<tr class="zero"><td colspan="10">所选范围内没有请求</td></tr>';
   foot.innerHTML='<td>合计 '+ovRange+' 天</td>'
@@ -3251,7 +3295,7 @@ function renderOverviewDays(){{
     +'<td>'+fmtInt(sum.cached_tokens)+'</td><td>'+fmtInt(sum.total_tokens)+'</td>'
     +'<td>'+fmtInt(sum.max_mode_requests)+' / '+fmtInt(sum.max_mode_enabled_requests)+'</td>'
     +'<td>'+fmtInt(sum.tool_requests)+' / '+fmtInt(sum.tool_calls)+'</td>'
-    +'<td>'+sum.credits.toFixed(2)+'</td>';
+    +'<td>'+(sum.credits>0?sum.credits.toFixed(2):'--')+'</td>';
   var active=rows.filter(function(r){{ return r.requests; }}).length;
   setOv('ov-days-meta',active+' / '+ovRange+' 天有请求');
 }}
@@ -3312,6 +3356,7 @@ setInterval(function(){{
   refreshOverview();
 }},10000);
 refreshOverview();
+creditsRefreshAll({{silent:true}});
 window.addEventListener('message',function(ev){{
   if (!ev.data||ev.data.type!=='trae-relay-web-login') return;
   if (state.traceId&&ev.data.loginTraceId!==state.traceId) return;
@@ -3411,87 +3456,23 @@ async function postJSON(url,payload,timeoutMs){{
     return d;
   }}catch(e){{ return {{success:false,error:String(e),_http_status:0,_http_ok:false}}; }}
 }}
-let checkinGlobalBusy=false;
-let checkinAccountBusy=new Set();
-function syncCheckinBusyUI(){{
-  var anyBusy=checkinGlobalBusy||checkinAccountBusy.size>0;
-  ['checkin-status-refresh-btn','credits-refresh-btn','checkin-claim-btn'].forEach(function(id){{
-    var el=document.getElementById(id); if(el){{ el.disabled=anyBusy; el.classList.toggle('busy',anyBusy); }}
-  }});
-  document.querySelectorAll('[data-action="checkin"]').forEach(function(el){{
-    var row=el.closest('tr[data-account-id]');
-    var id=row&&row.getAttribute('data-account-id');
-    var busy=checkinGlobalBusy||checkinAccountBusy.has(String(id||''));
-    el.disabled=busy;
-    el.classList.toggle('busy',busy);
-  }});
-  var indicator=document.getElementById('checkin-busy');
-  if(indicator){{ indicator.classList.toggle('visible',anyBusy); indicator.textContent=anyBusy?'正在查询/签到...':''; }}
-}}
-function setBusy(busy){{
-  checkinGlobalBusy=!!busy;
-  syncCheckinBusyUI();
-}}
-function setAccountCheckinBusy(id,busy){{
-  id=String(id);
-  if(busy) checkinAccountBusy.add(id); else checkinAccountBusy.delete(id);
-  var row=document.getElementById('row-'+id);
-  if(row) row.classList.toggle('checkin-row-busy',busy);
-  var detail=document.getElementById('checkin-detail-'+id);
-  if(detail&&busy){{ detail.textContent='正在签到该账号...'; detail.style.color=''; }}
-  syncCheckinBusyUI();
-}}
 function setCredits(id,data){{
   var value=creditSnapshot(data);
   var el=document.getElementById('general-credits-'+id);
   if(!el||!value) return;
   creditUiState.accounts[String(id)]=Object.assign({{}},creditUiState.accounts[String(id)]||{{}},value);
-  var row=document.getElementById('row-'+id);
-  if(row){{
-    var remaining=creditNumber(value.remaining);
-    var official=creditNumber(value.official_remaining);
-    var local=creditNumber(value.local_debit);
-    if(remaining!==null) row.dataset.creditRemaining=String(remaining);
-    if(official!==null) row.dataset.creditOfficial=String(official);
-    if(local!==null) row.dataset.creditLocalDebit=String(local);
-    if(value.reconcile_status) row.dataset.creditStatus=String(value.reconcile_status);
-    if(value.credits_reconciled_at) row.dataset.creditReconciledAt=String(value.credits_reconciled_at);
-  }}
-  if(value.unlimited) el.textContent='☆ 无限';
-  else if(value.remaining!==undefined&&value.remaining!==null) el.textContent='剩'+Number(value.remaining).toFixed(2)+'/总'+(value.total_limit===undefined?'?':Number(value.total_limit).toFixed(2));
-  else if(value.official_remaining!==undefined&&value.official_remaining!==null) el.textContent='剩'+Number(value.official_remaining).toFixed(2)+'/总'+(value.total_limit===undefined?'?':Number(value.total_limit).toFixed(2));
-  else el.textContent='-';
-  updateCreditCalibrationMeta(value);
-}}
-function setCheckinState(id,checked,detail,error){{
-  var el=document.getElementById('checkin-'+id), detailEl=document.getElementById('checkin-detail-'+id);
-  if(el){{
-    var badge=checked===true?'<span class="badge badge-ok">已签到</span>':(checked===false?'<span class="badge badge-active">未签到</span>':'<span class="badge badge-none">未知</span>');
-    el.innerHTML=badge;
-  }}
-  if(detailEl){{ detailEl.textContent=error||detail||''; detailEl.style.color=error?'var(--danger)':''; }}
-}}
-function updateAccountRow(account){{
-  if(!account||!account.id) return;
-  updateAccountCreditsRow(account);
-  updateAccountCheckinRow(account);
+  el.textContent=creditValueText(value);
+  el.title=(value.billing_mode==='currency'||value.billing_mode==='tokens')
+    ? ('企业控制台席位额度'+(value.usage_available?'':'（用量未回传）'))
+    : '账户额度';
 }}
 function updateAccountCreditsRow(account){{
   if(!account||!account.id) return;
   setCredits(account.id,account);
-  refreshStats();
-}}
-function updateAccountCheckinRow(account){{
-  if(!account||!account.id) return;
-  var payload=account.data||account.checkin||{{}};
-  var code=payload&&payload.code!==undefined?'业务码 '+payload.code:'';
-  var detail=account.error||code||'';
-  setCheckinState(account.id,account.checked_in,detail,account.error);
   var labelEl=document.getElementById('label-'+account.id);
   if(labelEl&&account.label) labelEl.textContent=account.label;
   var row=document.getElementById('row-'+account.id);
-  if(row) row.classList.toggle('row-failed',!!account.error||account.success===false);
-  refreshStats();
+  if(row){{ if(account.error) row.classList.add('row-failed'); else row.classList.remove('row-failed'); }}
 }}
 function setActiveAccount(id,account){{
   document.querySelectorAll('tr[data-account-id]').forEach(function(row){{
@@ -3518,35 +3499,7 @@ function setSwitchBusy(busy){{
     }}
   }});
 }}
-function updateCheckinSummary(accounts,action){{
-  var list=Array.isArray(accounts)?accounts:[];
-  var ok=list.filter(function(a){{ return a.checked_in===true; }}).length;
-  var failed=list.filter(function(a){{ return !!a.error||a.success===false; }}).length;
-  var summary=document.getElementById('checkin-summary');
-  if(summary) summary.textContent=(action||'已更新')+'：'+ok+' 已签到 / '+list.length+' 个账号'+(failed?'，'+failed+' 个异常':'');
-  var updated=document.getElementById('checkin-updated');
-  if(updated) updated.textContent='更新于 '+new Date().toLocaleTimeString();
-  return {{ok:ok,failed:failed,total:list.length}};
-}}
-function updateVisibleCheckinSummary(action){{
-  var rows=Array.from(document.querySelectorAll('tr[data-account-id]'));
-  var ok=rows.filter(function(row){{
-    var state=row.querySelector('.checkin-state');
-    return !!state&&state.textContent.trim()==='已签到';
-  }}).length;
-  var failed=rows.filter(function(row){{ return row.classList.contains('row-failed'); }}).length;
-  var summary=document.getElementById('checkin-summary');
-  if(summary) summary.textContent=(action||'已更新')+'：'+ok+' 已签到 / '+rows.length+' 个账号'+(failed?'，'+failed+' 个异常':'');
-  var updated=document.getElementById('checkin-updated');
-  if(updated) updated.textContent='更新于 '+new Date().toLocaleTimeString();
-  return {{ok:ok,failed:failed,total:rows.length}};
-}}
-function checkinFailureText(account){{
-  var code=responseCode(account&&account.data);
-  var message=(account&&account.error)||((account&&account.data&&account.data.message)||'未知错误');
-  return (account&&account.label||account&&account.id||'账号')+'：'+(code?'业务码 '+code+'，':'')+message;
-}}
-const CONN_PRESET = ['glm-5.3','glm-5.2','kimi-k2.7-code','kimi-k3','qwen3.8-max','DeepSeek-V4-Pro-Official','DeepSeek-V4-Flash-Official'];
+const CONN_PRESET = ['glm-5.4','glm-5.3','DeepSeek-V4.1-Flash-1214','kimi-k3.1-pro','Doubao_1_6','qwen4-max','step-5'];
 function fillConnPreset(){{
   document.getElementById('conn-models').value = CONN_PRESET.join(', ');
 }}
@@ -3683,6 +3636,8 @@ async function refreshModels(){{
   var refreshButton=document.getElementById('models-refresh-btn');
   if(refreshButton) refreshButton.disabled=true;
   var meta=document.getElementById('model-list-meta');
+  var clientColumn=document.getElementById('models-col-client');
+  var clientCount=document.getElementById('models-count-client');
   var groupNames=['remote','traecode','traework'];
   var columns={{}};
   groupNames.forEach(function(group){{
@@ -3747,8 +3702,24 @@ async function refreshModels(){{
         alias.textContent='别名 → '+String(model.alias_for);
         item.appendChild(alias);
       }}
+      if(model.name && String(model.name)!==String(model.id||'')){{
+        var displayName=document.createElement('div');
+        displayName.className='model-item-alias';
+        displayName.textContent='显示名称：'+String(model.name);
+        item.appendChild(displayName);
+      }}
       column.appendChild(item);
     }};
+    if(d.catalog==='trae-client'){{
+      if(clientColumn){{
+        clientColumn.innerHTML='';
+        d.data.forEach(function(model){{ appendModel(clientColumn,model); }});
+      }}
+      if(clientCount) clientCount.textContent=String(d.data.length);
+      if(meta) meta.textContent='共 '+d.data.length+' 个模型 · 与 TRAE 客户端模型菜单一致';
+      showMsg('models-msg','成功获取 '+d.data.length+' 个模型',true);
+      return;
+    }}
     var grouped={{remote:[],traecode:[],traework:[]}};
     d.data.forEach(function(model){{
       modelGroups(model).forEach(function(group){{
@@ -3782,6 +3753,7 @@ async function refreshModels(){{
     if(meta) meta.textContent='共 '+d.data.length+' 个模型，按端点归类';
     showMsg('models-msg','成功获取 '+d.data.length+' 个模型',true);
   }}catch(e){{
+    if(clientColumn) clientColumn.innerHTML='<div class="model-column-empty">加载失败</div>';
     groupNames.forEach(function(group){{
       var column=columns[group];
       if(column) column.innerHTML='<div class="model-column-empty">加载失败</div>';
@@ -3864,7 +3836,7 @@ async function saveAccountModelSettings(){{
         setAccountModelVisual(id,row&&row.getAttribute('data-model-enabled')==='1');
       }});
       showMsg('account-msg','部分账号保存失败：'+failed.join(', '),false,8000);
-    }}else showMsg('account-msg','账号模型请求开关已保存，每日签到不受影响',true,4000);
+    }}else showMsg('account-msg','账号模型请求开关已保存',true,4000);
   }}finally{{
     updateAccountModelSaveButton();
   }}
@@ -4253,162 +4225,51 @@ function applyEndpointPreset(){{
   renderEndpointPreview();
   markEndpointDirty();
 }}
-async function checkinRefreshAll(){{
-  setBusy(true);
-  try{{
-    var result=await requestJSON('/api/checkin/accounts',{{method:'GET'}},90000);
-    var d=result.data;
-    if(!result.ok||!d||!d.success){{ throw new Error(apiError(d,result.status)); }}
-    var accounts=d.accounts||[];
-    accounts.forEach(updateAccountCheckinRow);
-    var summary=updateCheckinSummary(accounts,'签到状态查询完成');
-    var failures=accounts.filter(function(a){{ return a.error; }});
-    if(failures.length){{
-      showMsg('checkin-msg','签到状态查询完成，但有 '+failures.length+' 个账号失败：\\n'+failures.slice(0,3).map(checkinFailureText).join('\\n'),false,12000);
-    }}else{{
-      showMsg('checkin-msg','签到状态查询成功，已刷新 '+summary.total+' 个账号',true,3000);
-    }}
-  }}catch(e){{ showMsg('checkin-msg',String(e),false,12000); }}
-  finally{{ setBusy(false); }}
-}}
 async function creditsRefreshAll(){{
   var options=arguments[0]||{{}};
   var silent=!!options.silent;
   if(creditUiState.reconcileInFlight) return;
   creditUiState.reconcileInFlight=true;
-  if(!silent) setBusy(true);
+  var busy=document.getElementById('credit-busy');
+  var button=document.getElementById('credits-refresh-btn');
+  if(!silent){{
+    if(busy) busy.classList.add('visible');
+    if(button) button.disabled=true;
+  }}
   try{{
-    var result=await requestJSON('/api/checkin/credits/accounts',{{method:'GET'}},90000);
+    var result=await requestJSON('/api/credits',{{method:'GET'}},90000);
     var d=result.data;
-    if(!result.ok||!d||!d.success){{ throw new Error(apiError(d,result.status)); }}
+    if(!result.ok||!d||!d.success) throw new Error(apiError(d,result.status));
     var accounts=d.accounts||[];
     accounts.forEach(updateAccountCreditsRow);
-    updateCreditCalibrationFromAccounts(accounts);
+    var summary=enterpriseCreditSummary(accounts);
+    if(summary){{
+      creditUiState.summary=summary;
+      renderCreditSummary();
+    }}else{{
+      refreshOverview();
+    }}
     var failures=accounts.filter(function(a){{ return a.error; }});
-    var summary=document.getElementById('checkin-summary');
-    if(summary) summary.textContent='积分查询完成：'+(accounts.length-failures.length)+' / '+accounts.length+' 个账号'+(failures.length?'，'+failures.length+' 个异常':'');
-    var updated=document.getElementById('checkin-updated');
-    if(updated) updated.textContent='更新于 '+new Date().toLocaleTimeString();
-    if(!silent&&failures.length){{
-      showMsg('checkin-msg','积分查询完成，但有 '+failures.length+' 个账号失败：\\n'+failures.slice(0,3).map(checkinFailureText).join('\\n'),false,12000);
-    }}else if(!silent){{
-      showMsg('checkin-msg','积分查询成功，已刷新 '+accounts.length+' 个账号',true,3000);
+    var msg=document.getElementById('credits-msg');
+    if(msg&&!silent){{
+      if(failures.length){{
+        msg.textContent='企业额度刷新完成，'+failures.length+' 个账号失败：'+failures.slice(0,2).map(function(a){{ return String(a.error||''); }}).join('；');
+        msg.className='msg msg-err';
+      }}else{{
+        msg.textContent='企业额度已刷新'; msg.className='msg';
+      }}
     }}
   }}catch(e){{
-    creditUiState.meta.status='error';
-    renderCreditCalibrationMeta();
-    if(!silent) showMsg('checkin-msg',String(e),false,12000);
+    var msg=document.getElementById('credits-msg');
+    if(msg&&!silent){{ msg.textContent=String(e); msg.className='msg msg-err'; }}
   }}finally{{
     creditUiState.reconcileInFlight=false;
-    if(!silent) setBusy(false);
+    if(!silent){{
+      if(busy) busy.classList.remove('visible');
+      if(button) button.disabled=false;
+    }}
   }}
 }}
-async function checkinAccount(id){{
-  setAccountCheckinBusy(id,true);
-  try{{
-    var result=await requestJSON('/api/checkin/account/'+encodeURIComponent(id),{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}},90000);
-    var d=result.data||{{}};
-    var account={{id:id,data:d.data,checked_in:d.checked_in,account_credits:d.account_credits,success:d.success,error:d.success?'':apiError(d,result.status)}};
-    updateAccountRow(account);
-    if(!result.ok||!d||!d.success){{ showMsg('checkin-msg','账号 '+id+' 签到失败：'+apiError(d,result.status),false,12000); return; }}
-    account.checked_in=true;
-    account.error='';
-    updateAccountRow(account);
-    updateVisibleCheckinSummary('签到完成');
-    showMsg('checkin-msg',d.skipped?'账号 '+id+' 已签到，无需重复操作':'账号 '+id+' 签到成功（业务码 '+(responseCode(d)||'0')+'）',true,3000);
-  }}catch(e){{ showMsg('checkin-msg',String(e),false,12000); }}
-  finally{{ setAccountCheckinBusy(id,false); }}
-}}
-async function checkinClaimAll(){{
-  if(!confirm('确定按顺序逐个对所有账号签到？')) return;
-  setBusy(true);
-  try{{
-    var accountCount=document.querySelectorAll('tr[data-account-id]').length;
-    var timeoutMs=Math.max(900000,(accountCount+1)*({CHECKIN_INTERVAL}+5)*1000);
-    var result=await requestJSON('/api/checkin/claim-all',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}},timeoutMs);
-    var d=result.data;
-    if(!result.ok||!d||!d.success){{ throw new Error(apiError(d,result.status)); }}
-    var accounts=d.accounts||[];
-    accounts.forEach(updateAccountRow);
-    var summary=updateCheckinSummary(accounts,'轮询完成');
-    if(summary.failed){{
-      showMsg('checkin-msg','轮询完成：'+summary.failed+' 个账号失败\\n'+accounts.filter(function(a){{return a.error||a.success===false;}}).slice(0,5).map(checkinFailureText).join('\\n'),false,12000);
-    }}else{{
-      showMsg('checkin-msg','轮询签到成功，'+summary.ok+' 个账号已签到',true,3000);
-    }}
-  }}catch(e){{ showMsg('checkin-msg',String(e),false,12000); }}
-  finally{{ setBusy(false); }}
-}}
-function formatCheckinTime(iso){{
-  if(!iso) return '-';
-  var m=String(iso).match(/^(\\d{{4}})-(\\d{{2}})-(\\d{{2}})T(\\d{{2}}):(\\d{{2}})/);
-  return m ? (m[2]+'-'+m[3]+' '+m[4]+':'+m[5]) : String(iso);
-}}
-let autoCheckinDirty=false;
-function markAutoCheckinDirty(){{
-  autoCheckinDirty=true;
-  var button=document.getElementById('auto-checkin-save-btn');
-  if(button) button.disabled=false;
-  showMsg('auto-checkin-msg','自动签到设置已修改，点击“保存”后生效',true,0);
-}}
-function renderAutoCheckin(d){{
-  if(!d||!d.success) return;
-  var toggle=document.getElementById('auto-checkin-toggle');
-  var timeInput=document.getElementById('auto-checkin-time');
-  // A background status refresh must not overwrite edits that have not been
-  // saved yet.  It may still update the read-only execution status below.
-  if(!autoCheckinDirty){{
-    if(toggle) toggle.checked=!!d.enabled;
-    if(timeInput&&d.time) timeInput.value=d.time;
-  }}
-  setStatePill('auto-checkin-state',d.running?'正在执行...':(d.enabled?('每天 '+d.time+' 自动签到'):'已关闭'),d.enabled||d.running);
-  document.getElementById('auto-checkin-next').textContent=d.enabled?formatCheckinTime(d.next_run):'未启用';
-  document.getElementById('auto-checkin-last').textContent=d.last_run_at
-    ? formatCheckinTime(d.last_run_at)+(d.last_trigger==='manual'?'（手动）':'（定时）') : '-';
-  var s=d.summary;
-  document.getElementById('auto-checkin-result').textContent=s
-    ? ('成功 '+s.ok+' / 跳过 '+s.skipped+' / 失败 '+s.failed+(s.no_token?(' / 无凭证 '+s.no_token):'')) : '-';
-  var runBtn=document.getElementById('auto-checkin-run-btn');
-  if(runBtn) runBtn.disabled=!!d.running;
-}}
-async function loadAutoCheckin(){{
-  try{{
-    var result=await requestJSON('/api/auto-checkin',{{method:'GET'}},15000);
-    renderAutoCheckin(result.data);
-    return result.data;
-  }}catch(e){{ return null; }}
-}}
-async function saveAutoCheckin(){{
-  var toggle=document.getElementById('auto-checkin-toggle');
-  var timeValue=document.getElementById('auto-checkin-time').value;
-  if(!/^\\d{{2}}:\\d{{2}}$/.test(timeValue||'')){{ showMsg('auto-checkin-msg','请填写有效的签到时间（HH:MM）',false); return; }}
-  var d=await postJSON('/api/auto-checkin',{{enabled:toggle.checked,time:timeValue}});
-  if(d.success){{
-    autoCheckinDirty=false;
-    var button=document.getElementById('auto-checkin-save-btn');
-    if(button) button.disabled=true;
-    renderAutoCheckin(d);
-    showMsg('auto-checkin-msg',d.enabled?('已开启，每天 '+d.time+' 自动签到所有账号'):'自动签到已关闭',true,3000);
-  }} else showMsg('auto-checkin-msg',d.error||'保存失败',false);
-}}
-var autoCheckinPoll=null;
-async function runAutoCheckinNow(){{
-  if(!confirm('立即按顺序签到所有未签到账号？已签到账号会自动跳过。')) return;
-  var d=await postJSON('/api/auto-checkin/run',{{}});
-  if(!d.success){{ showMsg('auto-checkin-msg',d.error||'启动失败',false); return; }}
-  renderAutoCheckin(d);
-  showMsg('auto-checkin-msg',d.started?'已开始执行，账号之间按签到间隔依次处理':'已有签到任务在执行',true,4000);
-  clearInterval(autoCheckinPoll);
-  autoCheckinPoll=setInterval(async function(){{
-    var latest=await loadAutoCheckin();
-    if(latest&&!latest.running){{
-      clearInterval(autoCheckinPoll);
-      if(typeof checkinRefreshAll==='function'&&latest.summary&&latest.summary.ok) showMsg('auto-checkin-msg','执行完成，可点击“查询签到状态”刷新列表',true,5000);
-    }}
-  }},5000);
-}}
-loadAutoCheckin();
-setInterval(loadAutoCheckin,60000);
 (function(){{
   var initial=(location.hash||'').replace('#','');
   if(initial&&document.querySelector('.tab-page[data-page="'+initial+'"]')) switchTab(initial);
@@ -6725,9 +6586,85 @@ def _account_id_from_token(token: str) -> str:
     return ""
 
 
-async def _fetch_used_credits(token: str) -> int | float | None:
+def _is_enterprise_account_record(record: Any) -> bool:
+    """Return True when the account signs in through the enterprise console."""
+
+    if not isinstance(record, Mapping):
+        return False
+    host = str(record.get("host") or "").strip()
+    if not host:
+        return False
+    try:
+        hostname = str(urlsplit(host).hostname or "").lower()
+    except Exception:
+        hostname = host.lower()
+    return "enterprise.trae" in hostname
+
+
+def _enterprise_account_user_id(token: str, record: Mapping[str, Any]) -> str:
+    return str(
+        record.get("user_id")
+        or _account_id_from_token(token)
+        or ""
+    ).strip()
+
+
+def _credit_account_record_for_token(
+    account_id: str, token: str
+) -> tuple[dict[str, Any], str]:
+    """Resolve the stored account record from either its id or credential.
+
+    Usage rows use the numeric JWT user id (for example ``123456``) while
+    the account store is keyed by the opaque login id.  Match the token as a
+    fallback so enterprise branch detection still sees the console host.
+    """
+
+    if account_id:
+        record = auth.get_account_record(account_id)
+        if record and (not token or record.get("token") == token):
+            return record, account_id
+    if token:
+        for stored_id, stored in auth.get_accounts_raw():
+            if str(stored.get("token") or "") == token:
+                return dict(stored), str(stored_id)
+    return (auth.get_account_record(account_id) if account_id else {}), account_id
+
+
+def _usage_credit_unit(account_id: str, token: str) -> str:
+    record, stored_account_id = _credit_account_record_for_token(account_id, token)
+    credits = auth.get_account_credit_state(stored_account_id)
+    unit = str(credits.get("unit") or "").strip()
+    if unit == "CNY":
+        return "CNY"
+    if credits.get("billing_mode") == "tokens":
+        return "tokens"
+    return "CNY" if _is_enterprise_account_record(record) else ""
+
+
+async def _fetch_used_credits(token: str, account_id: str = "") -> int | float | None:
+    """Return the upstream usage counter used for per-request snapshots.
+
+    Consumer accounts use the credit-page ``used`` total.  Enterprise seats
+    bill against the console seat pool; when its usage endpoint has no settled
+    rows yet, return None so the caller records "unavailable" instead of a
+    misleading zero charge.
+    """
+
     if not token:
         return None
+    record, stored_account_id = _credit_account_record_for_token(account_id, token)
+    if _is_enterprise_account_record(record):
+        try:
+            credits = auth.get_account_credit_state(stored_account_id)
+            return await trae_client.fetch_enterprise_used_total(
+                token,
+                host=str(record.get("host") or ""),
+                user_id=_enterprise_account_user_id(token, record),
+                billing_mode=str(credits.get("billing_mode") or "currency"),
+            )
+        except Exception as exc:
+            logger.debug("enterprise usage snapshot unavailable: %s", exc)
+            return None
     try:
         raw = await trae_client.fetch_account_total_credits(token)
         parsed = trae_client.parse_account_credits(raw)
@@ -7754,6 +7691,7 @@ class _UsageTracker:
             if self.usage_turn_id or self._credit_snapshot_started
             else "unknown"
         )
+        credits_unit = _usage_credit_unit(self.account_id, self.token)
         _record_usage(
             self.account_id,
             self.model,
@@ -7761,6 +7699,7 @@ class _UsageTracker:
             values["completion_tokens"],
             credits_consumed=explicit_credits,
             credits_source=credits_source,
+            credits_unit=credits_unit,
             usage_turn_id=self.usage_turn_id or None,
             request_id=self.request_id,
             endpoint=self.endpoint,
@@ -7862,6 +7801,7 @@ def _track_usage_from_result(result: dict, model: str) -> None:
         return
     values = _usage_values(usage)
     account_id, _ = _request_account_identity()
+    credits_unit = _usage_credit_unit(account_id, auth.get_token() or "")
     _record_usage(
         account_id,
         model,
@@ -7869,6 +7809,7 @@ def _track_usage_from_result(result: dict, model: str) -> None:
         values["completion_tokens"],
         credits_consumed=values.get("credits_consumed"),
         credits_source="upstream" if values.get("credits_consumed") is not None else "unknown",
+        credits_unit=credits_unit,
         cached_tokens=values.get("cached_tokens", 0),
     )
 
@@ -10785,6 +10726,12 @@ def _effective_traecode_function(
     the gateway report ``4023 model unknown`` even when K3 is enabled.
     """
 
+    # In current-client catalog mode, every advertised model is callable
+    # through that same function.  Do not route individual models through
+    # legacy scopes from older TRAE releases.
+    native_function = trae_client.client_catalog_function()
+    if native_function:
+        return native_function
     options = options or {}
     requested = str(model or "").strip()
     requested_base, _max_variant = trae_client.split_max_model_name(requested)
@@ -11303,6 +11250,7 @@ def _normalize_usage_record(record: Mapping[str, Any]) -> dict[str, Any]:
                 record.get("credits_source")
                 or ("upstream" if credits is not None else "unknown")
             ),
+            "credits_unit": str(record.get("credits_unit") or "").strip(),
             "credits_settled_at": (
                 credits_settled_at
                 if credits_settled_at is not None
@@ -11615,6 +11563,7 @@ def _record_usage(
     *,
     credits_consumed: int | float | None = None,
     credits_source: str = "unknown",
+    credits_unit: str = "",
     usage_turn_id: str | None = None,
     request_id: str = "",
     endpoint: str | None = None,
@@ -11660,6 +11609,7 @@ def _record_usage(
             "tokens_source": tokens_source,
             "credits_consumed": credits_consumed,
             "credits_source": credits_source,
+            "credits_unit": credits_unit,
             "credits_settled_at": time.time() if credits_consumed is not None else None,
             "usage_turn_id": usage_turn_id,
             "request_id": request_id,
@@ -14045,6 +13995,71 @@ async def model_account_unavailable_handler(_request: Request, exc: _ModelAccoun
     return _openai_error(503, str(exc), "model_account_unavailable")
 
 
+def _enterprise_credit_summary(accounts: list[dict]) -> dict[str, Any] | None:
+    """Aggregate the enterprise console seat pool for the dashboard."""
+
+    rows = []
+    for account in accounts:
+        credits = account.get("account_credits")
+        if not isinstance(credits, Mapping):
+            continue
+        if not (
+            credits.get("enterprise")
+            or credits.get("reconcile_source") == "enterprise_console"
+        ):
+            continue
+        rows.append(credits)
+    if not rows:
+        return None
+    unit = str(rows[0].get("unit") or "CNY")
+    limits = remaining = used = 0.0
+    unlimited = False
+    used_known = True
+    remaining_known = True
+    reset_at = 0.0
+    updated_at = 0.0
+    plan_names: list[str] = []
+    for credits in rows:
+        if credits.get("unlimited"):
+            unlimited = True
+        else:
+            limit_value = _number_value(credits.get("total_limit"))
+            if limit_value is not None:
+                limits += float(limit_value)
+        used_value = _number_value(credits.get("used"))
+        if used_value is None:
+            used_known = False
+        else:
+            used += float(used_value)
+        remaining_value = _number_value(credits.get("remaining"))
+        if remaining_value is None:
+            remaining_known = False
+        else:
+            remaining += float(remaining_value)
+        try:
+            updated_at = max(updated_at, float(credits.get("credits_reconciled_at") or 0))
+            reset_at = max(reset_at, float(credits.get("reset_at") or 0))
+        except (TypeError, ValueError):
+            pass
+        plan = str(credits.get("plan_name") or "").strip()
+        if plan and plan not in plan_names:
+            plan_names.append(plan)
+    return {
+        "mode": "enterprise",
+        "unit": unit,
+        "limit": None if unlimited else round(limits, 2),
+        "used": round(used, 4) if used_known else None,
+        "remaining": None if unlimited or not remaining_known else round(remaining, 4),
+        "used_known": used_known,
+        "unlimited": unlimited,
+        "plan": " / ".join(plan_names),
+        "account_count": len(rows),
+        "updated_at": updated_at or None,
+        "reset_at": reset_at or None,
+        "usage_available": all(bool(item.get("usage_available")) for item in rows),
+    }
+
+
 @app.get("/api/overview")
 async def api_overview(days: int = Query(30, ge=1, le=366)):
     """Dashboard home: token totals by day plus account and service state."""
@@ -14123,12 +14138,14 @@ async def api_overview(days: int = Query(30, ge=1, le=366)):
                     default=None,
                 ),
                 "active": auth.get_active_account_id() or None,
+                "enterprise_credits": _enterprise_credit_summary(accounts),
             },
             "service": {
                 "version": APP_VERSION,
                 "uptime_seconds": round(time.time() - _PROCESS_STARTED_AT),
                 "upstream_mode": _current_upstream_mode(),
                 "auto_route": _auto_route_enabled(),
+                "client_catalog_function": trae_client.client_catalog_function() or None,
                 "reasoning_output": auth.get_reasoning_output_settings(),
                 "enterprise": auth.get_enterprise_settings(),
                 "polling": bool(polling.get("enabled")),
@@ -14224,6 +14241,7 @@ async def status():
         "web_base": auth.get_settings().get("web_base_url") or WEB_BASE,
         "upstream_mode": _current_upstream_mode(),
         "auto_route": _auto_route_enabled(),
+        "client_catalog_function": trae_client.client_catalog_function() or None,
         "reasoning_output": auth.get_reasoning_output_settings(),
         "enterprise": auth.get_enterprise_settings(),
         "build_revision": os.environ.get("RELAY_BUILD_REVISION", "local"),
@@ -14274,7 +14292,12 @@ async def models(request: Request):
         items = await trae_client.get_models(force=force)
     except Exception as e:
         return _openai_error(502, str(e), "api_error")
-    return {"object": "list", "data": items}
+    payload = {"object": "list", "data": items}
+    client_function = trae_client.client_catalog_function()
+    if client_function:
+        payload["catalog"] = "trae-client"
+        payload["client_function"] = client_function
+    return payload
 
 
 @app.get("/models")
@@ -14874,6 +14897,13 @@ async def api_checkin_credits_accounts():
     return JSONResponse({"success": True, "accounts": results})
 
 
+@app.get("/api/credits")
+async def api_credits_accounts():
+    """Refresh the real account allowance (enterprise seat pool when applicable)."""
+
+    return await api_checkin_credits_accounts()
+
+
 @app.get("/api/checkin/credits/{account_id}")
 async def api_checkin_credits(account_id: str):
     """Fetch general account credits for one account without querying checkin.
@@ -14931,12 +14961,30 @@ def _credits_user_name(raw: dict) -> str:
     return ""
 
 
-async def _fetch_full_credits(token: str) -> dict:
-    """Fetch the merged general (通用) credits for one token.
+async def _fetch_full_credits(
+    token: str, record: Optional[Mapping[str, Any]] = None
+) -> dict:
+    """Fetch the real credits/allowance for one token.
 
-    Upstream merged every pack into a single 通用积分 pool, so the relay only
-    queries req_source=1 and no longer derives work/total splits.
+    Enterprise (SaaS) accounts use the enterprise console seat pool, not the
+    consumer credits page.  The consumer response is kept for personal
+    accounts and for legacy callers.
     """
+    if _is_enterprise_account_record(record):
+        snapshot = await trae_client.fetch_enterprise_usage_snapshot(
+            token,
+            host=str((record or {}).get("host") or ""),
+            user_id=_enterprise_account_user_id(token, record or {}),
+        )
+        return {
+            "account_credits": snapshot["account_credits"],
+            "enterprise_usage": snapshot,
+            "user_name": str(snapshot.get("user_name") or ""),
+            "user_id": str(snapshot.get("user_id") or ""),
+            # Kept for the single-account diagnostic endpoint.  It contains
+            # only quota/usage fields, never an account token.
+            "_raw": snapshot,
+        }
     raw_ac = await trae_client.fetch_account_credits(token)
     return {
         "account_credits": trae_client.parse_account_credits(raw_ac),
@@ -14963,6 +15011,8 @@ def _cached_checkin_account_snapshot(
         "is_active": account_id == auth.get_active_account_id(),
         "is_valid": bool(record.get("token")),
         "expires": record.get("expired_at", ""),
+        "host": record.get("host", ""),
+        "enterprise": _is_enterprise_account_record(record),
         "checked_in": cached.get("checked_in"),
         "credits": cached.get("credits"),
         "checkin_enable": cached.get("enable"),
@@ -15053,31 +15103,60 @@ async def _fetch_credit_account_snapshot(
         raise KeyError("account not found or token missing")
 
     try:
-        full = await _fetch_full_credits(token)
+        full = await _fetch_full_credits(token, record)
     except Exception as exc:
         if _credits_auth_failed(exc) and await auth.refresh_account(account_id):
             fresh = auth.get_account_record(account_id)
-            full = await _fetch_full_credits(fresh.get("token") or "")
+            full = await _fetch_full_credits(fresh.get("token") or "", fresh)
         else:
             raise
     patch = {key: value for key, value in full.items() if value is not None}
+    enterprise_usage = full.get("enterprise_usage")
     if patch and isinstance(patch.get("account_credits"), Mapping):
         observed_at = time.time()
-        reconcile_state, effective = _credit_snapshot_projection(
-            account_id,
-            patch["account_credits"],
-            observed_at,
-        )
-        merged = auth.reconcile_account_credits(
-            account_id,
-            patch,
-            effective_remaining=effective.get("effective_remaining"),
-            local_debit=reconcile_state.get("local_debit", 0),
-            status=reconcile_state.get("status", "ok"),
-            source=reconcile_state.get("source", "upstream"),
-            confidence=reconcile_state.get("confidence", 1.0),
-            observed_at=observed_at,
-        )
+        if isinstance(enterprise_usage, Mapping):
+            credits = patch["account_credits"]
+            effective_remaining = credits.get("remaining")
+            reconcile_state = {
+                "local_debit": 0,
+                "status": "ok" if credits.get("usage_available") else "usage_unavailable",
+                "source": "enterprise_console",
+                "confidence": 1.0,
+            }
+            effective = {"effective_remaining": effective_remaining}
+            merged = auth.reconcile_account_credits(
+                account_id,
+                patch,
+                effective_remaining=effective_remaining,
+                local_debit=0,
+                status=reconcile_state["status"],
+                source="enterprise_console",
+                confidence=1.0,
+                observed_at=observed_at,
+            )
+            user_name = str(enterprise_usage.get("user_name") or "").strip()
+            if user_name:
+                auth.sync_account_screen_name(
+                    account_id,
+                    user_name,
+                    str(enterprise_usage.get("user_id") or ""),
+                )
+        else:
+            reconcile_state, effective = _credit_snapshot_projection(
+                account_id,
+                patch["account_credits"],
+                observed_at,
+            )
+            merged = auth.reconcile_account_credits(
+                account_id,
+                patch,
+                effective_remaining=effective.get("effective_remaining"),
+                local_debit=reconcile_state.get("local_debit", 0),
+                status=reconcile_state.get("status", "ok"),
+                source=reconcile_state.get("source", "upstream"),
+                confidence=reconcile_state.get("confidence", 1.0),
+                observed_at=observed_at,
+            )
         # A test harness or a legacy storage adapter may expose a record
         # through ``get_account_record`` without registering it in the
         # persistence map used by ``reconcile_account_credits``.  Preserve the
@@ -15097,6 +15176,8 @@ async def _fetch_credit_account_snapshot(
             )
     else:
         merged = dict(record.get("checkin") or {})
+    if isinstance(enterprise_usage, Mapping):
+        record = auth.get_account_record(account_id) or record
     row = _cached_checkin_account_snapshot(account_id, record)
     row.update(
         {
@@ -15104,6 +15185,8 @@ async def _fetch_credit_account_snapshot(
             "checkin": merged,
         }
     )
+    if isinstance(enterprise_usage, Mapping):
+        row["enterprise_usage"] = dict(enterprise_usage)
     if "_raw" in full:
         row["_raw"] = full.get("_raw")
     return row
@@ -15116,11 +15199,16 @@ async def _sync_account_user_name(account_id: str) -> dict:
     if not token:
         raise KeyError("account not found or token missing")
     try:
-        info = await trae_client.fetch_user_info(token)
+        info = await trae_client.fetch_user_info(
+            token, host=str(record.get("host") or "")
+        )
     except Exception as exc:
         if _credits_auth_failed(exc) and await auth.refresh_account(account_id):
             fresh = auth.get_account_record(account_id)
-            info = await trae_client.fetch_user_info(fresh.get("token") or "")
+            info = await trae_client.fetch_user_info(
+                fresh.get("token") or "",
+                host=str(fresh.get("host") or ""),
+            )
         else:
             raise
     name = str(info.get("ScreenName") or "").strip()
