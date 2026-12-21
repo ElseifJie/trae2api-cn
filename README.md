@@ -101,7 +101,7 @@ v1.1.0 基于上游 `main` 的 `1248252`（v1.0.11 之后的提交），重点�
   `extra_high` 并按模型描述自动钳制。
 - 图片输入（`image_url` / Anthropic `image`），模型不支持视觉时按 descriptor 自动切换。
 - 多账号：网页 OAuth 登录、手动凭证、账号模型请求开关、顺序轮询 / 额度优先轮询、
-  每账号并发槽位与排队、自动刷新 Cloud-IDE-JWT。
+  自动刷新 Cloud-IDE-JWT；模型请求并发不再限制（2026-12-22 起移除 env 与账号槽位上限）。
 - 企业席位额度、请求级用量记录（输入 / 缓存命中 / 输出 / 席位额度消耗、状态、模型、
   思考强度、上下文模式与工具调用）和每日用量汇总。
 - 网页控制台（`/web/login`）：账号与额度、消费记录、轮询与设置、模型连通性测试。
@@ -432,14 +432,17 @@ HTTPS 反向代理放行模型路径。`/api/*` 的多数管理接口、`/web/lo
 | `TRAE_LITERAL_MAX_MODEL_IDS` | `qwen4-max,qwen3.8-max` | 真实以 `-max` 结尾的模型 ID，不能拆成 `<base>-max` 1M 变体 |
 | `TRAE_STRICT_MODEL_MATCH` | `0` | 放宽 `Doubao_1_6` 的内部 provider 名比较；若安全策略不允许可设回 `1` 并从对外列表移除该模型 |
 | `TRAE_AUTO_CHECKIN` | `0` | 企业版不需要签到，保持关闭 |
-| `TRAE_MODEL_REQUEST_PARALLEL_LIMIT` | 空（云部署指南设为 `1`） | 进程级模型请求硬上限，保守建议先用 1；上游还可能限流 |
-| `TRAE_WEB_SLOT_TIMEOUT` | `60` | 等待账号并发槽位的超时（秒） |
+| `TRAE_MODEL_REQUEST_PARALLEL_LIMIT` | 已移除 | 旧的进程级模型请求并发上限，已从 env 删除并被代码忽略；现在不再限制模型并发 |
+| `TRAE_WEB_SLOT_TIMEOUT` | `60` | 旧兼容参数；并发槽位限制已移除，现在没有槽位可等待 |
 | `TRAE_VERBOSE_REASONING` | `0` | 是否默认输出完整思考文本；也可在控制台切换 |
 | `HOST` / `PORT` | `0.0.0.0` / `8000` | 容器内监听地址/端口；宿主机只通过 Compose 的 `127.0.0.1:${RELAY_PORT:-8000}:${PORT:-8000}` 发布 |
 | `RELAY_PORT` | `8000` | 宿主机发布端口（Docker Compose 使用） |
 | `WEB_LOGIN_LISTENER_PORT` | `8765` | 本机授权助手的回调监听端口（不在 relay 容器中监听） |
 | `TRAE_WEB_BASE_URL` | `https://trae-api-cn.mchost.guru/api/remote/v1` | 旧 Remote 通道地址，企业版默认路线不使用 |
 | `TRAE_RAW_BASE_URL` / `TRAE_RAW_APP_ID` | 见 `.env.example` | 实验性企业 Raw 通道配置，当前企业版路线不使用 |
+
+2026-12-22 起模型请求不再受本地并发限制；变更细节、验证和 kimi-k3.1-pro 的单账号推荐并发见
+[`docs/UNLIMITED-CONCURRENCY.md`](docs/UNLIMITED-CONCURRENCY.md)。
 
 ### 个人账号
 
@@ -639,7 +642,7 @@ SHA-256 校验清单。Docker 的 `down` 不会删除绑定挂载的 `./data`；
 | `qwen4-max` / `qwen3.8-max` 报模型不存在 | 确认 `TRAE_LITERAL_MAX_MODEL_IDS=qwen4-max,qwen3.8-max`，重建容器 |
 | `kimi-k3.1-pro` 返回 4001 / 模型 scope 错误 | 确认使用 v1.1.0 的统一 `chat_v3` 路线，勿退回旧 `solo_agent` 绑定 |
 | 修改 `.env` 没生效 | 用 `docker compose up -d --force-recreate`，而不是仅 `restart` |
-| 502 / 上游 4028 / 429 / 4011 | 换一个 `/v1/models` 中的模型；检查账号权益与并发上限，把 `TRAE_MODEL_REQUEST_PARALLEL_LIMIT` 保持为 1 并等待后重试 |
+| 502 / 上游 4028 / 429 / 4011 | 换一个 `/v1/models` 中的模型；检查账号权益；本地并发限制已移除（旧 `TRAE_MODEL_REQUEST_PARALLEL_LIMIT` 被忽略），上游仍可能限流，等待后重试 |
 | 助手显示已检测但授权后无变化 | 确认浏览器地址与 `TRAE_PUBLIC_BASE_URL` 同源；查看 `/v1/status` 与 `docker compose logs --tail=100`；不要直接重复登录已有效的账号 |
 | 构建很慢或拉镜像失败 | 服务器需能访问 Docker Hub / PyPI；检查出网、DNS 与镜像源；本地可先 `docker compose build` 缓存 |
 

@@ -224,30 +224,24 @@ class EnterpriseSettingsTests(unittest.TestCase):
 
 
 class DedicatedAccountReservationTests(unittest.TestCase):
-    def test_nonactivating_reservation_preserves_selected_account_and_capacity(self):
+    def test_nonactivating_reservation_preserves_selected_account_without_capacity_ceiling(self):
         with _StoreSandbox() as box, patch.object(
             auth, "_switch_record", wraps=auth._switch_record
         ) as switch:
             personal_state = auth._auth
             reservations = []
-            for _ in range(2):
+            for _ in range(3):
                 account_id, snapshot = auth.reserve_model_account(
                     preferred_account_id="enterprise", activate=False
                 )
                 self.assertEqual(account_id, "enterprise")
                 self.assertEqual(snapshot["token"], box.accounts["enterprise"]["token"])
                 reservations.append(snapshot["_slot_reservation_id"])
-            self.assertEqual(
-                auth.reserve_model_account(
-                    preferred_account_id="enterprise", activate=False
-                ),
-                ("", {}),
-            )
             self.assertEqual(auth.get_active_account_id(), "personal")
             self.assertIs(auth._auth, personal_state)
             switch.assert_not_called()
-            self.assertEqual(auth._MODEL_ACCOUNT_INFLIGHT, {"enterprise": 2})
-            self.assertEqual(auth._MODEL_ACCOUNT_RESERVED, {"enterprise": 2})
+            self.assertEqual(auth._MODEL_ACCOUNT_INFLIGHT, {"enterprise": 3})
+            self.assertEqual(auth._MODEL_ACCOUNT_RESERVED, {"enterprise": 3})
             for reservation_id in reservations:
                 self.assertEqual(
                     auth._MODEL_ACCOUNT_RESERVATION_OWNERS[reservation_id], "enterprise"

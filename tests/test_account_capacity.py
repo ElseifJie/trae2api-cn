@@ -48,17 +48,22 @@ class AccountCapacityTests(unittest.TestCase):
         for item in reversed(self.patches):
             item.stop()
 
-    def test_free_accounts_get_two_slots_and_credit_priority_fills_rich_first(self):
-        chosen = [auth.reserve_model_account()[0] for _ in range(4)]
-        self.assertEqual(chosen, ["rich", "rich", "poor", "poor"])
-        self.assertEqual(auth.reserve_model_account(), ("", {}))
-        self.assertEqual(auth.account_capacity_snapshot("rich")["inflight"], 2)
-        self.assertEqual(auth.account_capacity_snapshot("poor")["inflight"], 2)
+    def test_no_concurrency_ceiling_and_credit_priority_fills_rich_first(self):
+        chosen = [auth.reserve_model_account() for _ in range(10)]
+        self.assertEqual([aid for aid, _ in chosen], ["rich"] * 10)
+        self.assertEqual(auth.account_capacity_snapshot("rich")["inflight"], 10)
+        self.assertEqual(auth.account_capacity_snapshot("poor")["inflight"], 0)
+        self.assertIsNone(auth.account_capacity_snapshot("rich")["limit"])
+        self.assertTrue(auth.account_capacity_snapshot("rich")["unlimited"])
 
-        for aid in chosen:
-            self.assertTrue(auth.cancel_account_slot_reservation(aid))
+        for aid, snapshot in chosen:
+            self.assertTrue(
+                auth.cancel_account_slot_reservation(
+                    aid, snapshot["_slot_reservation_id"]
+                )
+            )
         self.assertEqual(auth.account_capacity_snapshot("rich")["inflight"], 0)
-        self.assertEqual(auth.account_capacity_snapshot("poor")["available"], 2)
+        self.assertIsNone(auth.account_capacity_snapshot("poor")["available"])
 
     def test_retry_excludes_failed_rich_account_in_credit_priority(self):
         attempted = {
@@ -107,7 +112,7 @@ class AccountCapacityTests(unittest.TestCase):
         self.assertEqual(auth.account_capacity_snapshot("rich")["inflight"], 0)
         self.assertEqual(auth.account_capacity_snapshot("poor")["inflight"], 0)
 
-    def test_explicit_entitlement_overrides_free_fallback(self):
+    def test_parallel_entitlement_values_are_ignored(self):
         self.accounts["paid"] = _record(
             "paid",
             200,
@@ -115,8 +120,8 @@ class AccountCapacityTests(unittest.TestCase):
             account_tier="Pro",
             pay_identity=1,
         )
-        self.assertEqual(auth.account_parallel_limit("rich"), 2)
-        self.assertEqual(auth.account_parallel_limit("paid"), 5)
+        self.assertIsNone(auth.account_parallel_limit("rich"))
+        self.assertIsNone(auth.account_parallel_limit("paid"))
 
     def test_list_accounts_exposes_identity_and_capacity(self):
         self.accounts["paid"] = _record(
@@ -130,8 +135,11 @@ class AccountCapacityTests(unittest.TestCase):
         row = next(item for item in auth.list_accounts() if item["id"] == "paid")
         self.assertEqual(row["account_tier"], "ProPlus")
         self.assertEqual(row["pay_identity_str"], "Pro+")
-        self.assertEqual(row["model_parallel_limit"], 7)
-        self.assertEqual(row["capacity"]["available"], 7)
+        self.assertIsNone(row["model_parallel_limit"])
+        self.assertIsNone(row["solo_agent_parallel_limit"])
+        self.assertIsNone(row["capacity"]["limit"])
+        self.assertIsNone(row["capacity"]["available"])
+        self.assertTrue(row["capacity"]["unlimited"])
 
     def test_jwt_identity_alias_shares_the_canonical_account_pool(self):
         self.accounts["store-key"] = _record("jwt-owner", 50)
@@ -175,7 +183,7 @@ class EntitlementParserTests(unittest.TestCase):
 
 
 class KnownAccountWebSlotTests(unittest.IsolatedAsyncioTestCase):
-    async def test_known_account_uses_dynamic_capacity_and_releases(self):
+    async def test_known_account_is_not_blocked_by_slot_capacity_and_releases(self):
         record = _record("free", 0)
         with (
             patch.object(auth, "_accounts", {"free": record}),
@@ -187,12 +195,13 @@ class KnownAccountWebSlotTests(unittest.IsolatedAsyncioTestCase):
         ):
             first_lease = await trae_client.acquire_web_slot("free", timeout=0.01)
             second_lease = await trae_client.acquire_web_slot("free", timeout=0.01)
-            self.assertFalse(trae_client.web_slot_available("free"))
-            with self.assertRaisesRegex(RuntimeError, "account session slot busy"):
-                await trae_client.acquire_web_slot("free", timeout=0.01)
-            trae_client.release_web_slot("free", first_lease)
+            third_lease = await trae_client.acquire_web_slot("free", timeout=0.01)
             self.assertTrue(trae_client.web_slot_available("free"))
+            self.assertEqual(auth.account_capacity_snapshot("free")["inflight"], 3)
+            trae_client.release_web_slot("free", first_lease)
             trae_client.release_web_slot("free", second_lease)
+            trae_client.release_web_slot("free", third_lease)
+            self.assertEqual(auth.account_capacity_snapshot("free")["inflight"], 0)
 
     async def test_unowned_release_cannot_free_another_transport_slot(self):
         record = _record("free", 0)
@@ -298,7 +307,7 @@ class KnownAccountWebSlotTests(unittest.IsolatedAsyncioTestCase):
             trae_client.release_web_slot("free", first_lease)
             self.assertEqual(auth.account_capacity_snapshot("free")["inflight"], 0)
 
-    async def test_raw_same_session_uses_two_account_slots_not_a_session_gate(self):
+    async def test_raw_same_session_has_no_account_slot_ceiling(self):
         record = _record("free", 10)
         with (
             patch.object(auth, "_accounts", {"free": record}),
@@ -331,13 +340,15 @@ class KnownAccountWebSlotTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(auth.account_capacity_snapshot("free")["inflight"], 2)
             self.assertEqual(raw_client._RAW_SESSION_GATES, {})
-            with self.assertRaisesRegex(RuntimeError, "account session slot busy"):
-                await raw_client._acquire_raw_session_gate(
-                    "same-upstream-session", account_id, record["token"]
-                )
+            release_third = await raw_client._acquire_raw_session_gate(
+                "same-upstream-session", account_id, record["token"]
+            )
+            self.assertEqual(auth.account_capacity_snapshot("free")["inflight"], 3)
+            self.assertEqual(raw_client._RAW_SESSION_GATES, {})
 
             await asyncio.to_thread(release_first)
             release_second()
+            release_third()
             self.assertEqual(auth.account_capacity_snapshot("free")["inflight"], 0)
 
     async def test_rebound_transport_cancels_stale_scheduler_reservation(self):
@@ -394,7 +405,7 @@ class MainAccountReservationTests(unittest.IsolatedAsyncioTestCase):
         for item in reversed(self.patches):
             item.stop()
 
-    async def test_new_sessions_fill_credit_priority_capacity(self):
+    async def test_new_sessions_are_not_capped_and_keep_credit_priority(self):
         bound = [
             main_module._bind_chat_session(
                 [{"role": "user", "content": f"request {index}"}],
@@ -405,7 +416,7 @@ class MainAccountReservationTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(
             [item["_account_id"] for item in bound],
-            ["rich", "rich", "poor", "poor"],
+            ["rich", "rich", "rich", "rich"],
         )
         self.assertEqual(
             len({item["_account_slot_reservation_id"] for item in bound}),

@@ -61,7 +61,7 @@ class ModelTestAccountBindingTests(unittest.IsolatedAsyncioTestCase):
         for item in reversed(self.patches):
             item.stop()
 
-    async def test_overlapping_isolated_probes_select_available_initial_slots(self):
+    async def test_overlapping_isolated_probes_are_not_capacity_blocked(self):
         release = asyncio.Event()
         all_entered = asyncio.Event()
         selected = []
@@ -88,10 +88,10 @@ class ModelTestAccountBindingTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(all_entered.wait(), timeout=1)
                 self.assertEqual(
                     [options["_account_id"] for options in selected],
-                    ["rich", "rich", "poor"],
+                    ["rich", "rich", "rich"],
                 )
-                self.assertEqual(auth.account_capacity_snapshot("rich")["inflight"], 2)
-                self.assertEqual(auth.account_capacity_snapshot("poor")["inflight"], 1)
+                self.assertEqual(auth.account_capacity_snapshot("rich")["inflight"], 3)
+                self.assertEqual(auth.account_capacity_snapshot("poor")["inflight"], 0)
                 self.assertEqual(
                     len({options["_account_slot_reservation_id"] for options in selected}),
                     3,

@@ -295,25 +295,24 @@ def release_web_slot_owned(account_id: str = "", lease_token: str = "") -> None:
         _ACCOUNT_SLOT_RELEASE_TOKEN.reset(marker)
 
 
+# Concurrency admission is intentionally unlimited.  The legacy semaphore
+# constants remain only for compatibility with callers that still construct
+# one; this sentinel is far beyond any realistic in-flight request count and
+# no request path compares against an account/environment capacity any more.
+MODEL_CONCURRENCY_UNLIMITED = 2**31 - 1
+
+
 def _configured_model_request_parallel_limit(
     environ: Optional[Mapping[str, str]] = None,
 ) -> int:
-    """Read the shared model/native-tool stream capacity.
+    """Deprecated compatibility shim: always reports unlimited.
 
-    ``TRAE_WEB_PARALLEL_LIMIT`` remains a compatibility alias for existing
-    deployments. New configurations should use the transport-neutral name so
-    Raw/IDE and Web/Remote cannot accidentally be tuned to different limits.
+    ``TRAE_MODEL_REQUEST_PARALLEL_LIMIT`` / ``TRAE_WEB_PARALLEL_LIMIT`` are
+    intentionally ignored.  They used to cap the legacy semaphore paths, but
+    model-request concurrency is now unbounded on every transport.
     """
 
-    values = os.environ if environ is None else environ
-    raw = values.get("TRAE_MODEL_REQUEST_PARALLEL_LIMIT")
-    if raw is None or not str(raw).strip():
-        raw = values.get("TRAE_WEB_PARALLEL_LIMIT", "4")
-    try:
-        limit = int(str(raw).strip())
-    except (TypeError, ValueError):
-        limit = 4
-    return max(1, min(limit, 64))
+    return MODEL_CONCURRENCY_UNLIMITED
 
 
 # Keep the legacy internal name because older integrations patch it in process.
@@ -2232,9 +2231,9 @@ def _web_slot(account_id: str = "") -> asyncio.Semaphore:
 def web_slot_available(account_id: str = "") -> bool:
     account_id = str(account_id or "")
     if _uses_entitlement_slot(account_id):
-        account_id = _entitlement_slot_key(account_id)
-        snapshot = auth.account_capacity_snapshot(account_id)
-        return snapshot.get("available", 0) > 0
+        # Persisted accounts have no concurrency gate; keep only eligibility
+        # checks in auth (which are a model-enabled setting, not a slot limit).
+        return True
     return not _web_slot(account_id).locked()
 
 

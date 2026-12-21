@@ -201,7 +201,7 @@ TRAE_CODE_IDE_VERSION_CODE=1269683551234
 TRAE_LITERAL_MAX_MODEL_IDS=qwen4-max,qwen3.8-max
 TRAE_STRICT_MODEL_MATCH=0
 
-TRAE_MODEL_REQUEST_PARALLEL_LIMIT=1
+# 模型请求并发不再限制；旧的 TRAE_MODEL_REQUEST_PARALLEL_LIMIT 已移除
 TRAE_WEB_SLOT_TIMEOUT=60
 
 # --- 企业版不需要签到；旧签到任务保持关闭 ---
@@ -215,7 +215,7 @@ chmod 600 .env
 - `TRAE_AUTH_SOURCE=web-login`：云服务器没有登录过的 TRAE 桌面客户端，应使用浏览器授权；不要用本机 `storage.json` 的 `auto` 模式。
 - `TRAE_AUTH_URL=https://console.enterprise.trae.cn/authorization`：这是企业账号的登录入口，会显示“企业版登录”以及企业邮箱、企业 SSO、豆包飞书等登录方式。项目默认的 `www.trae.cn/authorization` 是个人账号入口，企业账号在那里会被要求使用个人账号。若你用的是**个人订阅**，请把这行改成 `https://www.trae.cn/authorization`；若企业有专属控制台域名，则使用该域名的 `/authorization` 路径。
 - `TRAE_PUBLIC_BASE_URL=http://127.0.0.1:18000`：这不是公网 API 地址，而是**你本机通过 SSH 访问授权页面时使用的地址**。第 7 节会让本机的 18000 端口转发到服务器的 8000 端口。若你本机的 18000 已被占用，可换成别的本机端口，但 `.env` 里的值、浏览器地址和 SSH 命令要同步改。
-- `TRAE_MODEL_REQUEST_PARALLEL_LIMIT=1`：先保守设为 1，验证通过后再调整。不要为了“让多个 Agent 都快点”直接把这个值设得很大。
+- 模型请求并发已不再限制：旧的 `TRAE_MODEL_REQUEST_PARALLEL_LIMIT` 已从 .env 删除并被代码忽略（账号的 `model_parallel_limit` 字段也不再生效）。上游仍可能按账号限流，遇到 429/4011 应等待后重试。
 - `TRAE_CODE_BASE_URL=https://console.enterprise.trae.cn`：这是企业账号实际能调用模型的网关。个人账号不需要这个值，按个人账号的默认网关走。
 - `UPSTREAM_MODE=ide` + `TRAE_AUTO_ROUTE=0`：强制所有请求走 IDE 路线。TRAE 企业账号的纯文本和工具请求都可以通过这个路线工作；不要再让“自动路由”把纯文本请求送到个人账号的 Remote 网关。
 - `TRAE_ENTERPRISE_ENABLED=0`：保持“企业版入口”关闭。这个开关走的是实验性的 Raw/企业 app-config 路线，实测会返回 `2001 failed to get app config: record not found`，**不是本指南使用的工作路线**。
@@ -571,7 +571,7 @@ Model：   YOUR_MODEL_ID
 4. 点击网页授权并完成授权；
 5. 新账号会出现在列表里。重复此步骤可以继续添加。
 
-同一个 TRAE 账号重复授权只会更新原记录，不会增加并发槽位。**本机授权助手通常可以一直开着，不必为每个账号重启 relay。**
+同一个 TRAE 账号重复授权只会更新原记录，不会增加新的账号记录。**本机授权助手通常可以一直开着，不必为每个账号重启 relay。**
 
 ### 10.2 确认模型请求开关
 
@@ -585,15 +585,15 @@ Model：   YOUR_MODEL_ID
 2. 选择模式；
 3. 点击“保存轮询设置”。
 
-通常选择“顺序轮询”。如果各账号共享企业统一额度池，“额度优先”没有实际意义；项目说明中的“额度优先”是先尽可能填满余额最高账号的槽位，再切换到下一个账号。页面应显示 `当前账号数: N，轮询: 开`。
+通常选择“顺序轮询”。如果各账号共享企业统一额度池，“额度优先”没有实际意义；项目说明中的“额度优先”是优先选择余额最高的账号（现在不再有本地并发槽位上限）。页面应显示 `当前账号数: N，轮询: 开`。
 
 ### 10.4 多账号的边界
 
-- 每个账号有自己的并发槽位，但额度是否共享取决于套餐合同；
+- 本地不再限制每个账号的模型请求并发，但额度是否共享取决于套餐合同；
 - 一个请求只落在一个账号上，不能把同一请求拆到多个账号；
 - 同一段续接会话固定在原账号；出现模型输出后不会为了换账号而静默重放；
 - 多账号不会让单个请求更快，主要提升可同时处理的请求数并隔离账号级故障；
-- 不要用多个 relay 副本“扩容”同一批账号，也不要把 `TRAE_MODEL_REQUEST_PARALLEL_LIMIT` 当作无限扩容开关。
+- 并发已不受本地限制，但不要用多个 relay 副本把同一批账号当作“无限扩容”；上游仍可能按账号限流。
 
 ---
 
@@ -681,7 +681,7 @@ sudo docker compose -f docker-compose.enterprise.yml logs --tail=100
 | 积分仍显示 500 / 没有企业席位额度 | 是否使用 v1.1.0 源码/镜像，是否登录企业控制台 host | 查看 `/api/credits` 的 `billing_mode/unit/total_limit/plan_name`；重建并等待后台额度刷新 |
 | 消费记录里「席位额度消耗」显示「官方未回传」 | 企业控制台没有为普通 API 调用返回 `chat_usage_details` / 单次结算金额 | 这是当前上游限制，不是 relay 故障；输入、缓存命中、输出仍正常显示。不要伪造 0 |
 | 所有公网路径都 404 或 HTTPS 失败 | DNS、80/443、Caddy | 检查 A 记录、安全组、`journalctl -u caddy`；Cloudflare 先改用“仅 DNS” |
-| 部署后日志出现 `429` / `4011` | 上游并发/限流 | 将 `TRAE_MODEL_REQUEST_PARALLEL_LIMIT` 保持为 1 或降低，等待后重试，不要无限重放 |
+| 部署后日志出现 `429` / `4011` | 上游并发/限流 | 本地并发限制已移除；这属于上游限流，等待后重试，不要无限重放 |
 | 请求返回 2001 / `failed to get app config: record not found` | 是否误开了“企业版入口” | 关闭“企业版入口”；使用本文的企业网关 + `UPSTREAM_MODE=ide` 路线 |
 | 返回 `model is not available in the requested native scope` | 模型 ID 是否在客户端目录中，`TRAE_CLIENT_CATALOG_FUNCTION=chat_v3` 是否生效 | 直接使用 `/v1/models` 返回的模型 ID；检查版本号和 `TRAE_LITERAL_MAX_MODEL_IDS` 后重建容器 |
 | `qwen4-max` / `qwen3.8-max` 报模型不存在 | 是否漏掉字面 `-max` 配置 | 设置 `TRAE_LITERAL_MAX_MODEL_IDS=qwen4-max,qwen3.8-max` 并重建 |

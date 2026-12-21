@@ -4,6 +4,11 @@
 GitHub Release。以下摘要按时间倒序排列；详细行为、验证范围和升级提示以对应的发布
 说明为准。
 
+## [未发布] - 2026-12-22
+
+- 移除模型请求并发限制：`TRAE_MODEL_REQUEST_PARALLEL_LIMIT` 相关 env 与账号 `model_parallel_limit` / `solo_agent_parallel_limit` 不再生效，账号/服务端不再因并发槽位拒绝或排队；`/api/accounts` 的 `capacity` 返回 `limit: null`、`unlimited: true`。
+- 测试客户端修正 TTFT 首个可见 token 的定义（不再把 reasoning 增量当首 token），并新增 `tpot_visible_ms` / `visible_output_tokens` 可见输出 TPOT 字段；旧 `tpot_ms` 保留作对比。
+
 ## [v1.1.0] - 2026-12-21
 
 企业版 TRAE CN 3.4.33 客户端对齐版本。基于上游 `main` 的

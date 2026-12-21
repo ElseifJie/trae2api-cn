@@ -229,47 +229,23 @@ class LegacyReasoningEffortTests(unittest.TestCase):
 
 
 class ModelRequestParallelLimitTests(unittest.TestCase):
-    def test_default_capacity_is_four(self):
+    def test_configured_limit_is_always_unlimited(self):
+        for environ in (
+            {},
+            {"TRAE_MODEL_REQUEST_PARALLEL_LIMIT": "6", "TRAE_WEB_PARALLEL_LIMIT": "2"},
+            {"TRAE_WEB_PARALLEL_LIMIT": "5"},
+            {"TRAE_MODEL_REQUEST_PARALLEL_LIMIT": "0"},
+            {"TRAE_MODEL_REQUEST_PARALLEL_LIMIT": "1000"},
+            {"TRAE_MODEL_REQUEST_PARALLEL_LIMIT": "invalid"},
+        ):
+            with self.subTest(environ=environ):
+                self.assertEqual(
+                    trae_client._configured_model_request_parallel_limit(environ),
+                    trae_client.MODEL_CONCURRENCY_UNLIMITED,
+                )
         self.assertEqual(
-            trae_client._configured_model_request_parallel_limit({}),
-            4,
-        )
-
-    def test_new_setting_precedes_legacy_alias(self):
-        self.assertEqual(
-            trae_client._configured_model_request_parallel_limit(
-                {
-                    "TRAE_MODEL_REQUEST_PARALLEL_LIMIT": "6",
-                    "TRAE_WEB_PARALLEL_LIMIT": "2",
-                }
-            ),
-            6,
-        )
-
-    def test_legacy_alias_and_bounds_remain_supported(self):
-        self.assertEqual(
-            trae_client._configured_model_request_parallel_limit(
-                {"TRAE_WEB_PARALLEL_LIMIT": "5"}
-            ),
-            5,
-        )
-        self.assertEqual(
-            trae_client._configured_model_request_parallel_limit(
-                {"TRAE_MODEL_REQUEST_PARALLEL_LIMIT": "0"}
-            ),
-            1,
-        )
-        self.assertEqual(
-            trae_client._configured_model_request_parallel_limit(
-                {"TRAE_MODEL_REQUEST_PARALLEL_LIMIT": "1000"}
-            ),
-            64,
-        )
-        self.assertEqual(
-            trae_client._configured_model_request_parallel_limit(
-                {"TRAE_MODEL_REQUEST_PARALLEL_LIMIT": "invalid"}
-            ),
-            4,
+            trae_client.model_request_parallel_limit(),
+            trae_client.MODEL_CONCURRENCY_UNLIMITED,
         )
 
 

@@ -1134,29 +1134,11 @@ def _account_entitlement_snapshot(record: dict | None) -> dict:
         or provider.get("userIdentity")
         or (str(raw_identity) if raw_identity is not None else "")
     ).strip()
-    limit = (
-        record.get("model_parallel_limit")
-        or record.get("solo_agent_parallel_limit")
-        or provider.get("modelParallelLimit")
-        or provider.get("soloAgentParallelLimit")
-        or credits.get("model_parallel_limit")
-        or credits.get("solo_agent_parallel_limit")
-    )
-    limit = _coerce_positive_int(limit)
-    # The report only establishes a dynamic server entitlement.  Free and
-    # unknown accounts have the requested two-session fallback; paid plans
-    # without a returned entitlement use the same conservative fallback.
-    if limit is None:
-        limit = _DEFAULT_ACCOUNT_PARALLEL_LIMIT
-    # An explicitly configured relay capacity is a deployment hard ceiling,
-    # never a replacement for the entitlement.  No implicit/default env value
-    # is applied here.
-    hard_cap = os.environ.get("TRAE_MODEL_REQUEST_PARALLEL_LIMIT")
-    if hard_cap in (None, ""):
-        hard_cap = os.environ.get("TRAE_WEB_PARALLEL_LIMIT")
-    hard_cap = _coerce_positive_int(hard_cap)
-    if hard_cap is not None:
-        limit = min(limit, hard_cap)
+    # Model-request concurrency is intentionally unlimited.  Older account
+    # records and upstream entitlement payloads may still carry a
+    # solo_agent_parallel_limit value; it is ignored here and no environment
+    # variable can turn it into an admission limit again.
+    limit = None
     return {
         "account_tier": tier,
         "pay_identity": raw_identity,
@@ -1170,12 +1152,9 @@ def _account_entitlement_snapshot(record: dict | None) -> dict:
     }
 
 
-def account_parallel_limit(account_id: str, record: dict | None = None) -> int:
-    """Return the effective per-account model/tool capacity."""
-    if record is None:
-        canonical = resolve_model_account_id(account_id)
-        record = get_account_record(canonical or account_id)
-    return int(_account_entitlement_snapshot(record)["model_parallel_limit"])
+def account_parallel_limit(account_id: str, record: dict | None = None) -> int | None:
+    """Compatibility shim: model concurrency is unlimited (``None``)."""
+    return None
 
 
 def resolve_model_account_id(identity: str) -> str:
@@ -1201,17 +1180,16 @@ def resolve_model_account_id(identity: str) -> str:
 
 
 def account_capacity_snapshot(account_id: str = "") -> dict:
-    """Expose live capacity for diagnostics without exposing credentials."""
+    """Expose live in-flight diagnostics; concurrency is unlimited."""
     account_id = resolve_model_account_id(account_id) or str(account_id or "")
     with _STORE_LOCK:
-        record = dict(_accounts.get(account_id) or {})
-        limit = account_parallel_limit(account_id, record)
         used = max(0, int(_MODEL_ACCOUNT_INFLIGHT.get(account_id, 0)))
         return {
             "account_id": account_id,
-            "limit": limit,
+            "limit": None,
+            "unlimited": True,
             "inflight": used,
-            "available": max(0, limit - used),
+            "available": None,
         }
 
 
@@ -1220,13 +1198,10 @@ def account_capacity_snapshot_all() -> dict[str, dict]:
         return {
             aid: {
                 "account_id": aid,
-                "limit": account_parallel_limit(aid, rec),
+                "limit": None,
+                "unlimited": True,
                 "inflight": max(0, int(_MODEL_ACCOUNT_INFLIGHT.get(aid, 0))),
-                "available": max(
-                    0,
-                    account_parallel_limit(aid, rec)
-                    - max(0, int(_MODEL_ACCOUNT_INFLIGHT.get(aid, 0))),
-                ),
+                "available": None,
             }
             for aid, rec in _accounts.items()
         }
@@ -1325,7 +1300,7 @@ def consume_account_slot_reservation(
 
 
 def try_reserve_account_slot(account_id: str) -> bool:
-    """Atomically reserve one slot for a known account."""
+    """Reserve accounting ownership for a known account (never rejects for capacity)."""
     account_id = resolve_model_account_id(account_id) or str(account_id or "")
     if not account_id:
         return False
@@ -1333,10 +1308,7 @@ def try_reserve_account_slot(account_id: str) -> bool:
         record = _accounts.get(account_id)
         if not record or not _record_model_eligible(record):
             return False
-        limit = account_parallel_limit(account_id, record)
         used = max(0, int(_MODEL_ACCOUNT_INFLIGHT.get(account_id, 0)))
-        if used >= limit:
-            return False
         _MODEL_ACCOUNT_INFLIGHT[account_id] = used + 1
         return True
 
@@ -1388,20 +1360,18 @@ def reserve_model_account(
             )
             eligible = [selected]
 
-        available = []
+        candidates = []
         for aid, rec in eligible:
-            limit = account_parallel_limit(aid, rec)
             used = max(0, int(_MODEL_ACCOUNT_INFLIGHT.get(aid, 0)))
-            if used < limit:
-                available.append((aid, rec, limit, used))
-        if not available:
+            candidates.append((aid, rec, used))
+        if not candidates:
             return "", {}
 
         if preferred_account_id:
-            chosen = available[0]
+            chosen = candidates[0]
         elif _polling_mode == "credit-priority":
-            def credit_key(item: tuple[str, dict, int, int]) -> tuple:
-                aid, rec, limit, used = item
+            def credit_key(item: tuple[str, dict, int]) -> tuple:
+                aid, rec, used = item
                 credits = (rec.get("checkin") or {}).get("account_credits") or {}
                 if credits.get("unlimited"):
                     balance = float("inf")
@@ -1415,16 +1385,16 @@ def reserve_model_account(
                     except (TypeError, ValueError):
                         balance = 0.0
                 # Higher balance first; when tied, prefer the account with
-                # more free capacity and then use a stable rotating cursor.
-                return (-balance, -(limit - used), used, aid)
-            chosen = sorted(available, key=credit_key)[0]
+                # fewer requests in flight and then use a stable account id.
+                return (-balance, used, aid)
+            chosen = sorted(candidates, key=credit_key)[0]
         else:
-            ids = [item[0] for item in available]
+            ids = [item[0] for item in candidates]
             start = _rotation_cursor % max(1, len(ids))
-            chosen = available[start]
+            chosen = candidates[start]
             _rotation_cursor = (start + 1) % max(1, len(ids))
 
-        aid, rec, _limit, _used = chosen
+        aid, rec, _used = chosen
         reservation_id = uuid.uuid4().hex
         _MODEL_ACCOUNT_INFLIGHT[aid] = _MODEL_ACCOUNT_INFLIGHT.get(aid, 0) + 1
         _MODEL_ACCOUNT_RESERVED[aid] = _MODEL_ACCOUNT_RESERVED.get(aid, 0) + 1
@@ -1746,13 +1716,10 @@ def list_accounts() -> list[dict]:
                 'solo_agent_parallel_limit': entitlement['model_parallel_limit'],
                 'entitlement_updated_at': entitlement['entitlement_updated_at'],
                 'capacity': {
-                    'limit': entitlement['model_parallel_limit'],
+                    'limit': None,
+                    'unlimited': True,
                     'inflight': max(0, int(_MODEL_ACCOUNT_INFLIGHT.get(aid, 0))),
-                    'available': max(
-                        0,
-                        entitlement['model_parallel_limit']
-                        - max(0, int(_MODEL_ACCOUNT_INFLIGHT.get(aid, 0))),
-                    ),
+                    'available': None,
                 },
             })
         return result
@@ -1911,8 +1878,6 @@ def next_polling_account() -> None:
         ids = [
             aid for aid, rec in _accounts.items()
             if _record_model_eligible(rec)
-            and max(0, int(_MODEL_ACCOUNT_INFLIGHT.get(aid, 0)))
-            < account_parallel_limit(aid, rec)
         ]
         if not ids:
             return
